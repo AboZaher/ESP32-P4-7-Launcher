@@ -1,0 +1,5 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+*.zhr binary
+*.bin binary
+*.patch binary

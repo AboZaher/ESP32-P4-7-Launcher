@@ -1,0 +1,4 @@
+closed
+
+The first word is the switch: open = boards with the ZAHER key get updates, closed = they get nothing.
+Edit this file on GitHub, change the first word, and commit. Boards see it after about 5 minutes.
