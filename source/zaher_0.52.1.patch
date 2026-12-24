@@ -1,6 +1,6 @@
 diff --git a/README_ZAHER.md b/README_ZAHER.md
 new file mode 100644
-index 0000000..57e179e
+index 0000000..523cb5e
 --- /dev/null
 +++ b/README_ZAHER.md
 @@ -0,0 +1,32 @@
@@ -15,7 +15,7 @@ index 0000000..57e179e
 +- **Wi-Fi:** מתחברים פעם אחת ב-Settings → Wi-Fi, והלוח מתחבר לבד בכל הפעלה ומעדכן את השעה מהאינטרנט.
 +- **מצלמה:** אריח **Camera** במסך הבית, ליד ה-Store. בלוח עם מצלמה מובנית (Guition 7", OV02C10) היא מוצגת על כל המסך; הכפתור למעלה מימין מפעיל ומכבה תמונת מראה.
 +  - הכפתור **Camera: built-in / USB** מחליף בין המצלמה המובנית למצלמת USB (נשמר).
-+  - מצלמת USB (UVC, MJPEG) ביציאת ה-USB של הלוח. הכפתור למעלה מימין מחליף בין high speed ל-full speed (הלוח מופעל מחדש).
++  - מצלמת USB (UVC, MJPEG) ביציאת ה-USB של הלוח.
 +- **כרטיס SD בלוח 7" עם שבב v3.x:** עובד מההתחלה ב-1-bit, כי כתיבה ב-4-bit נכשלת בלוחות v3.2 ועלולה לפגום בקבצים.
 +- **עדכון אונליין של הלאנצ'ר כבוי:** הגרסה של המורה הייתה מחליפה את הגרסה הזאת. החנות (אפליקציות) ועדכון שבב ה-Wi-Fi עובדים כרגיל.
 +
@@ -2910,7 +2910,7 @@ index 87ecc07..6d55c59 100644
  			fs->winsect = sect;
  		}
 diff --git a/components/lx_common/include/lx_common.h b/components/lx_common/include/lx_common.h
-index 7568dc7..09b9d85 100644
+index 7568dc7..dd8552a 100644
 --- a/components/lx_common/include/lx_common.h
 +++ b/components/lx_common/include/lx_common.h
 @@ -6,8 +6,11 @@
@@ -2918,7 +2918,7 @@ index 7568dc7..09b9d85 100644
  #include "sdkconfig.h"
  
 -#define LX_LAUNCHER_VERSION  "0.52.1"
-+#define LX_LAUNCHER_VERSION  "0.52.103"
++#define LX_LAUNCHER_VERSION  "0.52.104"
  #define LX_ABI_STRING        "2.0-preview"
 +/* ZAHER edition: a personal build. The original release's online update would replace it, so it is
 + * never offered (Settings -> Update still takes /sd/update/launcher.bin and the Wi-Fi chip's firmware) */
@@ -3004,70 +3004,43 @@ index 9878a1d..023456b 100644
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
           (unsigned)heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
 diff --git a/components/lx_input/include/lx_input.h b/components/lx_input/include/lx_input.h
-index 8f45c6f..7bbbbb8 100644
+index 8f45c6f..f75e4d9 100644
 --- a/components/lx_input/include/lx_input.h
 +++ b/components/lx_input/include/lx_input.h
 @@ -36,6 +36,9 @@ bool     lx_input_poll_event(papp_input_event_t *out);
  void     lx_input_flush(void);
  /* One-line summary of connected devices, for launcher screens. */
  void     lx_input_describe(char *buf, size_t len);
-+/* ZAHER edition: USB port speed (high = cameras, full only = pads behind a hub); set = saved, after a restart */
-+bool     lx_input_usb_high_speed(void);
-+void     lx_input_usb_set_high_speed(bool on);
++/* ZAHER edition, for the camera screen: something is plugged in the USB port; speed 0 high, 1 full, 2 low;
++ * held = the port is held at full speed (a hub, or usb_full_speed.txt) */
++bool     lx_input_usb_port(int *speed, bool *held);
  /* PAPP_ANALOG_*: 0..65535, -1 if the board has no such input. */
  int      lx_input_analog(int ch);
  /* INPT v4 */
 diff --git a/components/lx_input/lx_input_usb.c b/components/lx_input/lx_input_usb.c
-index 9047a46..366072c 100644
+index 9047a46..034d261 100644
 --- a/components/lx_input/lx_input_usb.c
 +++ b/components/lx_input/lx_input_usb.c
-@@ -23,9 +23,26 @@
- #include "freertos/FreeRTOS.h"
- #include "freertos/task.h"
- #include "freertos/queue.h"
-+#include "nvs.h"
+@@ -899,6 +899,19 @@ static void usb_lib_task(void *arg)
+     }
+ }
  
- static const char *TAG = "lx_hid";
- 
-+/* ZAHER edition: the port's speed. Full speed only (the original launcher) lets pads work behind a
-+ * hub; high speed (480 Mbit/s) is what USB cameras need. NVS "launcher"/"usb_hs", default high
-+ * speed; read once at start, a change takes a restart. */
-+static bool s_high_speed = true;
-+
-+bool lx_input_usb_high_speed(void) { return s_high_speed; }
-+
-+void lx_input_usb_set_high_speed(bool on)
++/* ZAHER edition, for the camera screen: what the port itself sees. False: nothing plugged in (or no power on
++ * it). *speed: 0 high, 1 full, 2 low; *held: the port is held at full speed (a hub, or usb_full_speed.txt) */
++bool lx_input_usb_port(int *speed, bool *held)
 +{
-+    nvs_handle_t h;
-+    if (nvs_open("launcher", NVS_READWRITE, &h) != ESP_OK) return;
-+    nvs_set_u8(h, "usb_hs", on ? 1 : 0);
-+    nvs_commit(h);
-+    nvs_close(h);
++    *speed = USB_DWC_HS.hprt_reg.prtspd;
++#if CONFIG_USB_HOST_HUBS_SUPPORTED
++    *held = s_fs_mode || s_fs_forced;
++#else
++    *held = false;
++#endif
++    return USB_DWC_HS.hprt_reg.prtconnsts != 0;
 +}
 +
- /* ── USB host BNA workaround ────────────────────────────────────────────────
-  * IDF 5.5 (v5.5.2 to v5.5.6) usb_dwc_hal_chan_decode_intr() asserts that every channel error
-  * comes with CHHLTD. BNA (the DMA fetched a descriptor that wasn't ready, seen
-@@ -901,10 +918,19 @@ static void usb_lib_task(void *arg)
- 
  esp_err_t lx_input_usb_start(void)
  {
-+    nvs_handle_t nh;
-+    if (nvs_open("launcher", NVS_READONLY, &nh) == ESP_OK) {
-+        uint8_t v;
-+        if (nvs_get_u8(nh, "usb_hs", &v) == ESP_OK) s_high_speed = v != 0;
-+        nvs_close(nh);
-+    }
  #if CONFIG_USB_HOST_HUBS_SUPPORTED
-+    if (!s_high_speed) s_fs_forced = true;              /* ZAHER edition: the camera screen's switch */
-     FILE *f = fopen("/sd/config/usb_full_speed.txt", "r");
-     if (f) { fclose(f); s_fs_forced = true; ESP_LOGI(TAG, "USB port held at full speed (usb_full_speed.txt)"); }
-+    if (s_fs_forced) s_high_speed = false;
- #endif
-+    ESP_LOGI(TAG, "USB port: %s", s_high_speed ? "high speed (cameras)" : "full speed only");
-     s_connect_q = xQueueCreate(8, sizeof(hid_host_device_handle_t));
-     s_restart_q = xQueueCreate(8, sizeof(hid_host_device_handle_t));
-     /* USB host events (also a Bluetooth dongle's): above lwIP (18), a Wi-Fi download must not hold them up.
 diff --git a/components/lx_loader/lx_app.c b/components/lx_loader/lx_app.c
 index 4900fae..75cf77c 100644
 --- a/components/lx_loader/lx_app.c
@@ -3763,6 +3736,36 @@ index 0000000..ca800bb
 +    for (int i = 0; i < ZHR_TAG; i++) d |= tag[i] ^ blob[len - ZHR_TAG + i];
 +    return d ? -1 : (long)n;
 +}
+diff --git a/components/usb/enum.c b/components/usb/enum.c
+index d42dc55..11ef6f1 100644
+--- a/components/usb/enum.c
++++ b/components/usb/enum.c
+@@ -79,6 +79,9 @@ typedef enum {
+     ENUM_STAGE_CANCEL,                      /**< Cancel enumeration. Free device resources */
+ } enum_stage_t;
+ 
++const char *volatile usb_enum_failed_stage;     /* launcher: where the last failed enumeration stopped (camera screen) */
++volatile unsigned usb_enum_config_len;          /* launcher: wTotalLength of the last device asked */
++
+ const char *const enum_stage_strings[] = {
+     "IDLE",
+     "GET_SHORT_DEV_DESC",
+@@ -553,6 +556,7 @@ static esp_err_t parse_short_config_desc(void)
+     }
+ 
+ #if (ENUM_CTRL_TRANSFER_MAX_DATA_LEN < UINT16_MAX)  // Suppress -Wtype-limits warning due to uint16_t wTotalLength
++    usb_enum_config_len = config_desc->wTotalLength;
+     // Check if the descriptor is too long to be supported
+     if (config_desc->wTotalLength > ENUM_CTRL_TRANSFER_MAX_DATA_LEN) {
+         ESP_LOGE(ENUM_TAG, "Configuration descriptor larger than control transfer max length");
+@@ -1068,6 +1072,7 @@ static bool set_next_stage(bool last_stage_pass)
+                 break;
+             default:
+                 // Stage is not allowed to failed. Cancel enumeration.
++                usb_enum_failed_stage = enum_stage_strings[last_stage];
+                 ESP_LOGE(ENUM_TAG, "[%d:%d] %s FAILED",
+                          p_enum_driver->single_thread.parent_dev_addr,
+                          p_enum_driver->single_thread.parent_port_num,
 diff --git a/docs/ZAHER_UPDATES.md b/docs/ZAHER_UPDATES.md
 new file mode 100644
 index 0000000..5038f52
@@ -3804,10 +3807,10 @@ index 2814a38..67eb6e3 100644
  # lv_mem_psram.c is LVGL's allocator (CONFIG_LV_USE_CUSTOM_MALLOC): only LVGL calls it, and LVGL's
 diff --git a/launcher/main/camera.c b/launcher/main/camera.c
 new file mode 100644
-index 0000000..3375aa8
+index 0000000..a63b5e6
 --- /dev/null
 +++ b/launcher/main/camera.c
-@@ -0,0 +1,702 @@
+@@ -0,0 +1,824 @@
 +/*
 + * ZAHER edition: camera viewer. A tile on the home screen beside the Store opens it.
 + *
@@ -3821,8 +3824,8 @@ index 0000000..3375aa8
 + * in an LVGL image. Two decode buffers: the task writes the one the screen does not show, and only
 + * when the screen has taken the previous frame (otherwise the frame is dropped).
 + *
-+ * Cameras need the port at high speed (480 Mbit/s): the original launcher keeps it at full speed so
-+ * pads work behind a hub. The button at the top right switches (saved, then a restart).
++ * The camera's own list of MJPEG sizes is read from its descriptor; the best ones for the screen are tried
++ * first. While there is no picture the screen says what the port sees, so a photo of it tells what is wrong.
 + *
 + * Tasks: home (LVGL, camera_open/close/tick), "camera" (open, start, decode, stop), the UVC driver's
 + * task (frame_cb, event_cb).
@@ -3852,14 +3855,15 @@ index 0000000..3375aa8
 +
 +#define FRAME_QUEUE   3
 +#define JPEG_TIMEOUT  200       /* ms */
-+#define OPEN_TIMEOUT  300       /* ms, per format tried */
++#define OPEN_TIMEOUT  300       /* ms, per size tried */
++#define MAX_SIZES     24
 +
-+/* Formats tried in turn (MJPEG); fps 0 = the camera's default */
-+static const struct { uint16_t w, h; } k_res[] = {
-+    { 640, 480 }, { 800, 600 }, { 1280, 720 }, { 800, 480 }, { 480, 320 }, { 352, 288 }, { 320, 240 },
-+    { 1024, 768 }, { 1920, 1080 }, { 176, 144 }, { 160, 120 },
-+};
-+static const float k_fps[] = { 0, 30, 15 };
++/* What a camera offers, from its configuration descriptor */
++typedef struct {
++    int  n;                                     /* MJPEG sizes, best for the screen first */
++    struct { uint16_t w, h; } size[MAX_SIZES];
++    bool video, yuv, other;                     /* a video interface; uncompressed; H.264 and the like */
++} cam_formats_t;
 +
 +/* ── Shared between the home task and the camera task ─────────────────── */
 +
@@ -3877,7 +3881,7 @@ index 0000000..3375aa8
 +static volatile uint16_t s_fw, s_fh, s_fstride; /* the decoded picture: width, height, stride in pixels */
 +
 +static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-+static char s_status[112];
++static char s_status[256];
 +static volatile bool s_status_new;
 +static volatile uint32_t s_dropped, s_decoded;
 +static volatile bool s_streaming;               /* pictures are coming (task sets, cleared when the stream ends) */
@@ -3889,6 +3893,7 @@ index 0000000..3375aa8
 +    va_start(ap, fmt);
 +    vsnprintf(buf, sizeof(buf), fmt, ap);
 +    va_end(ap);
++    if (!s_streaming && !strcmp(buf, s_status)) return;     /* said already (once a second while looking) */
 +    portENTER_CRITICAL(&s_mux);
 +    memcpy(s_status, buf, sizeof(s_status));
 +    s_status_new = true;
@@ -3970,6 +3975,41 @@ index 0000000..3375aa8
 +    return *fix;
 +}
 +
++/* How well a size suits: 640x480 first, then the closest in pixels (large ones are heavy to decode) */
++static uint32_t size_cost(uint32_t w, uint32_t h)
++{
++    uint32_t a = w * h, best = 640 * 480;
++    return a >= best ? (a - best) / 2 : best - a;
++}
++
++/* Walks a configuration descriptor (UVC 1.1, 1.5: class-specific VideoStreaming descriptors) */
++static void cam_formats(const uint8_t *d, size_t len, cam_formats_t *f)
++{
++    memset(f, 0, sizeof(*f));
++    bool vs = false;
++    for (size_t i = 0; i + 2 <= len && d[i] >= 2 && i + d[i] <= len; i += d[i]) {
++        const uint8_t *p = d + i;
++        if (p[1] == 0x04 && p[0] >= 9) {                /* interface: class, subclass */
++            if (p[5] == 0x0E) f->video = true;
++            vs = p[5] == 0x0E && p[6] == 0x02;
++        } else if (vs && p[1] == 0x24 && p[0] >= 3) {
++            if (p[2] == 0x04) f->yuv = true;            /* FORMAT_UNCOMPRESSED */
++            else if (p[2] == 0x10) f->other = true;     /* FORMAT_FRAME_BASED */
++            else if (p[2] == 0x07 && p[0] >= 9) {       /* FRAME_MJPEG */
++                uint16_t w = p[5] | p[6] << 8, h = p[7] | p[8] << 8;
++                bool have = !w || !h;
++                for (int k = 0; k < f->n; k++) if (f->size[k].w == w && f->size[k].h == h) have = true;
++                if (have || f->n == MAX_SIZES) continue;
++                int at = f->n++;
++                for (; at > 0 && size_cost(f->size[at - 1].w, f->size[at - 1].h) > size_cost(w, h); at--)
++                    f->size[at] = f->size[at - 1];
++                f->size[at].w = w;
++                f->size[at].h = h;
++            }
++        }
++    }
++}
++
 +#ifndef CAMERA_HOST_TEST
 +
 +/* ── UVC callbacks (the driver's task) ────────────────────────────────── */
@@ -4044,21 +4084,111 @@ index 0000000..3375aa8
 +
 +static bool usb_wanted(void) { return s_want && (s_use_usb || s_has_builtin == 0); }
 +
++/* ── What is on the USB port ──────────────────────────────────────────── */
++
++extern const char *volatile usb_enum_failed_stage;      /* components/usb/enum.c */
++extern volatile unsigned usb_enum_config_len;
++
++static usb_host_client_handle_t s_client;
++
++static void client_cb(const usb_host_client_event_msg_t *msg, void *arg) { }
++
++static void client_task(void *arg)
++{
++    for (;;) usb_host_client_handle_events(s_client, portMAX_DELAY);
++}
++
++/* The devices on the bus, one line each ("1BCF:2C9A USB Camera"); the camera's address (0 = none) and formats */
++static int usb_devices(char *out, size_t len, uint8_t *cam, cam_formats_t *cf)
++{
++    out[0] = 0;
++    *cam = 0;
++    if (!s_client) {
++        const usb_host_client_config_t cfg = {
++            .is_synchronous = false,
++            .max_num_event_msg = 8,
++            .async = { .client_event_callback = client_cb, .callback_arg = NULL },
++        };
++        if (usb_host_client_register(&cfg, &s_client) != ESP_OK) {
++            s_client = NULL;
++            return -1;
++        }
++        xTaskCreatePinnedToCore(client_task, "cam_usb", 3072, NULL, 5, NULL, 0);
++    }
++    uint8_t addrs[8];
++    int n = 0;
++    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) return -1;
++    size_t at = 0;
++    for (int i = 0; i < n; i++) {
++        usb_device_handle_t dev;
++        if (usb_host_device_open(s_client, addrs[i], &dev) != ESP_OK) continue;
++        const usb_device_desc_t *dd = NULL;
++        const usb_config_desc_t *cfg = NULL;
++        usb_device_info_t info;
++        char name[32] = "";
++        if (usb_host_device_info(dev, &info) == ESP_OK && info.str_desc_product) {
++            const usb_str_desc_t *sd = info.str_desc_product;
++            size_t k = 0;
++            for (int j = 0; j < (sd->bLength - 2) / 2 && k + 1 < sizeof(name); j++)
++                name[k++] = sd->wData[j] < 0x80 && sd->wData[j] >= 0x20 ? (char)sd->wData[j] : '?';
++            name[k] = 0;
++        }
++        if (!*cam && usb_host_get_active_config_descriptor(dev, &cfg) == ESP_OK && cfg) {
++            cam_formats((const uint8_t *)cfg, cfg->wTotalLength, cf);
++            if (cf->video) *cam = addrs[i];
++        }
++        if (usb_host_get_device_descriptor(dev, &dd) == ESP_OK && dd && at < len) {
++            at += snprintf(out + at, len - at, "%s%04X:%04X %s", at ? ", " : "", dd->idVendor, dd->idProduct, name);
++            if (at >= len) at = len - 1;
++        }
++        usb_host_device_close(s_client, dev);
++    }
++    return n;
++}
++
++/* Finds a camera and opens its stream; else says on the screen what the port sees */
 +static bool open_stream(void)
 +{
-+    for (size_t r = 0; r < sizeof(k_res) / sizeof(k_res[0]) && usb_wanted(); r++) {
-+        for (size_t f = 0; f < sizeof(k_fps) / sizeof(k_fps[0]) && usb_wanted(); f++) {
-+            s_cfg.vs_format.h_res = k_res[r].w;
-+            s_cfg.vs_format.v_res = k_res[r].h;
-+            s_cfg.vs_format.fps = k_fps[f];
-+            s_gone = false;
-+            uvc_host_stream_hdl_t h = NULL;
-+            if (uvc_host_stream_open(&s_cfg, pdMS_TO_TICKS(OPEN_TIMEOUT), &h) == ESP_OK && h) {
-+                s_stream = h;
-+                return true;
-+            }
-+        }
++    static cam_formats_t cf;
++    static char dev[96];
++    uint8_t cam;
++    int speed;
++    bool held;
++    int n = usb_devices(dev, sizeof(dev), &cam, &cf);
++    bool plugged = lx_input_usb_port(&speed, &held);
++    static const char *const k_speed[] = { "high speed", "full speed", "low speed", "?" };
++    if (!cam) {
++        if (n > 0) status("This is not a camera: %s", dev);
++        else if (!plugged) status("Nothing is plugged into the USB port.\nUse the other USB-C connector, with an OTG adapter.");
++        else if (usb_enum_failed_stage)
++            status("USB device refused: %s\n%s, descriptor %u bytes%s", usb_enum_failed_stage, k_speed[speed & 3],
++                   usb_enum_config_len, held ? ", port held at full speed" : "");
++        else status("Something is plugged in (%s): waiting for its answer...", k_speed[speed & 3]);
++        return false;
 +    }
++    if (!cf.n) {
++        status("%s\nThis camera has no MJPEG (%s%s).", dev, cf.yuv ? "YUV " : "", cf.other ? "H.264" : "");
++        return false;
++    }
++    esp_err_t e = ESP_FAIL;
++    s_cfg.usb.dev_addr = cam;
++    s_cfg.vs_format.fps = 0;                            /* the camera's default */
++    for (int i = 0; i < cf.n && usb_wanted(); i++) {
++        s_cfg.vs_format.h_res = cf.size[i].w;
++        s_cfg.vs_format.v_res = cf.size[i].h;
++        s_gone = false;
++        uvc_host_stream_hdl_t h = NULL;
++        e = uvc_host_stream_open(&s_cfg, pdMS_TO_TICKS(OPEN_TIMEOUT), &h);
++        if (e == ESP_OK && h) {
++            s_stream = h;
++            return true;
++        }
++        ESP_LOGW(TAG, "%ux%u: %s", cf.size[i].w, cf.size[i].h, esp_err_to_name(e));
++        if (e == ESP_ERR_NOT_FOUND && !lx_input_usb_port(&speed, &held)) break;        /* unplugged */
++    }
++    if (usb_wanted())
++        status("%s\n%d sizes, first %ux%u, %s: %s", dev, cf.n, cf.size[0].w, cf.size[0].h, k_speed[speed & 3],
++               esp_err_to_name(e));
 +    return false;
 +}
 +
@@ -4248,10 +4378,7 @@ index 0000000..3375aa8
 +            }
 +            installed = true;
 +        }
-+        status("Looking for a USB camera...");
 +        if (!open_stream()) {
-+            if (usb_wanted()) status("No camera found. Plug a USB (UVC, MJPEG) camera into the USB host port.%s",
-+                               lx_input_usb_high_speed() ? "" : "\nThe port is at full speed: try USB high speed.");
 +            idle(1000);
 +            continue;
 +        }
@@ -4274,8 +4401,8 @@ index 0000000..3375aa8
 +            uvc_host_frame_t *fr;
 +            if (xQueueReceive(s_frames, &fr, pdMS_TO_TICKS(500)) != pdPASS) {
 +                if (esp_timer_get_time() - last_frame > 3000000) {
-+                    status("No pictures from the camera. %s", lx_input_usb_high_speed() ? "" :
-+                           "The port is at full speed: try USB high speed.");
++                    status("The camera is on, but no pictures come (%dx%d).", (int)s_cfg.vs_format.h_res,
++                           (int)s_cfg.vs_format.v_res);
 +                    last_frame = esp_timer_get_time();
 +                }
 +                continue;
@@ -4308,7 +4435,7 @@ index 0000000..3375aa8
 +
 +/* ── Screen (home task) ───────────────────────────────────────────────── */
 +
-+static lv_obj_t *s_scr, *s_img, *s_status_lbl, *s_info, *s_back, *s_speed, *s_pick;
++static lv_obj_t *s_scr, *s_img, *s_status_lbl, *s_info, *s_back, *s_mirror_btn, *s_pick;
 +static lv_image_dsc_t s_dsc[2];
 +static int s_count;
 +static int64_t s_count_since;
@@ -4326,19 +4453,16 @@ index 0000000..3375aa8
 +
 +static void on_back(lv_event_t *ev) { camera_close(); }
 +
-+static void restart_cb(lv_timer_t *t) { esp_restart(); }
-+
-+/* The button at the top right: mirror (built-in camera) or the USB port's speed */
++/* The buttons at the top right: mirror (built-in camera only), and which camera */
 +static int s_btn_source = -1;
 +static void button_text(void)
 +{
 +    s_btn_source = s_source;
 +    lv_label_set_text(lv_obj_get_child(s_pick, 0), s_use_usb ? LV_SYMBOL_USB " Camera: USB" : "Camera: built-in");
 +    if (s_has_builtin == 0) lv_obj_add_flag(s_pick, LV_OBJ_FLAG_HIDDEN);
-+    lv_label_set_text(lv_obj_get_child(s_speed, 0),
-+                      s_source == SRC_BUILTIN ? (s_mirror ? "Mirror: on" : "Mirror: off") :
-+                      s_source == SRC_UNKNOWN ? "..." :
-+                      lx_input_usb_high_speed() ? LV_SYMBOL_USB " USB: high speed" : LV_SYMBOL_USB " USB: full speed");
++    lv_label_set_text(lv_obj_get_child(s_mirror_btn, 0), s_mirror ? "Mirror: on" : "Mirror: off");
++    if (s_source == SRC_BUILTIN) lv_obj_remove_flag(s_mirror_btn, LV_OBJ_FLAG_HIDDEN);
++    else lv_obj_add_flag(s_mirror_btn, LV_OBJ_FLAG_HIDDEN);
 +}
 +
 +/* The built-in or the USB camera. The task lets go of the pictures of the one before, so they leave the screen first */
@@ -4353,6 +4477,10 @@ index 0000000..3375aa8
 +    s_source = SRC_UNKNOWN;                             /* until the task has changed over */
 +    if (s_task) xTaskNotifyGive(s_task);
 +    lv_label_set_text(s_status_lbl, "Starting the camera...");
++    portENTER_CRITICAL(&s_mux);
++    s_status[0] = 0;                                    /* the next message is new, whatever it says */
++    s_status_new = false;
++    portEXIT_CRITICAL(&s_mux);
 +    lv_obj_remove_flag(s_status_lbl, LV_OBJ_FLAG_HIDDEN);
 +    button_text();
 +    nvs_handle_t h;
@@ -4363,18 +4491,11 @@ index 0000000..3375aa8
 +    }
 +}
 +
-+static void on_speed(lv_event_t *ev)
++static void on_mirror(lv_event_t *ev)
 +{
-+    if (s_source == SRC_UNKNOWN) return;
-+    if (s_source == SRC_BUILTIN) {
-+        s_mirror = !s_mirror;
-+        button_text();
-+        return;
-+    }
-+    lx_input_usb_set_high_speed(!lx_input_usb_high_speed());
-+    lv_label_set_text(s_status_lbl, "Restarting with the new USB speed...");
-+    lv_timer_t *t = lv_timer_create(restart_cb, 400, NULL);
-+    lv_timer_set_repeat_count(t, 1);
++    if (s_source != SRC_BUILTIN) return;
++    s_mirror = !s_mirror;
++    button_text();
 +}
 +
 +static void build(void)
@@ -4396,7 +4517,7 @@ index 0000000..3375aa8
 +    lv_obj_align(s_status_lbl, LV_ALIGN_CENTER, 0, 0);
 +
 +    s_back = ui_button(s_scr, 12, 12, 120, LV_SYMBOL_LEFT " Back", on_back);
-+    s_speed = ui_button(s_scr, W - 12 - 250, 12, 250, "", on_speed);
++    s_mirror_btn = ui_button(s_scr, W - 12 - 250, 12, 250, "", on_mirror);
 +    s_pick = ui_button(s_scr, W - 12 - 250 - 12 - 230, 12, 230, "", on_pick);
 +    s_info = ui_label(s_scr, &lv_font_montserrat_14, C_DIM, "");
 +    lv_obj_align(s_info, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
@@ -4420,6 +4541,10 @@ index 0000000..3375aa8
 +    s_screen_h = 480 + ui_dy();
 +    button_text();
 +    lv_label_set_text(s_status_lbl, "Starting the camera...");
++    portENTER_CRITICAL(&s_mux);
++    s_status[0] = 0;                                    /* the next message is new, whatever it says */
++    s_status_new = false;
++    portEXIT_CRITICAL(&s_mux);
 +    lv_obj_remove_flag(s_status_lbl, LV_OBJ_FLAG_HIDDEN);
 +    lv_label_set_text(s_info, "");
 +    lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);
@@ -4436,7 +4561,7 @@ index 0000000..3375aa8
 +    ui_focus_clear();
 +    ui_focus_add(s_back);
 +    if (s_has_builtin != 0) ui_focus_add(s_pick);
-+    ui_focus_add(s_speed);
++    ui_focus_add(s_mirror_btn);
 +    ui_focus_set(s_back);
 +}
 +
@@ -23801,6 +23926,58 @@ index 0000000..484d4cf
 +    .data_size = sizeof(zaher_logo_map),
 +    .data = zaher_logo_map,
 +};
+diff --git a/launcher/sdkconfig.defaults b/launcher/sdkconfig.defaults
+index 93eb823..2a13cb5 100644
+--- a/launcher/sdkconfig.defaults
++++ b/launcher/sdkconfig.defaults
+@@ -89,6 +89,10 @@ CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
+ # Give downstream devices 100 ms after reset before requesting descriptors.
+ CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
+ 
++# USB cameras: their configuration descriptor (every format and size they offer) is 0.5-4 KB. With IDF's
++# 256 bytes the USB host refuses such a device before any driver sees it
++CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=4096
++
+ # IRQ interface (lx_svc_irq.c): app timer interrupts keep running while the caches are off, and a
+ # direct handler can re-arm its timer from the interrupt
+ CONFIG_GPTIMER_ISR_CACHE_SAFE=y
+diff --git a/tests/host/camera_formats_test.c b/tests/host/camera_formats_test.c
+new file mode 100644
+index 0000000..f35e7ab
+--- /dev/null
++++ b/tests/host/camera_formats_test.c
+@@ -0,0 +1,31 @@
++/* The USB camera's formats from its configuration descriptor (launcher/main/camera.c). Before building,
++ * the MAX_SIZES..cam_formats_t and size_cost..cam_formats parts of camera.c go into cam_formats.inc first */
++#include <assert.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include "cam_formats.inc"
++static uint8_t d[4096]; static size_t n;
++static void add(const uint8_t *p, size_t l) { memcpy(d + n, p, l); n += l; }
++static void frame(int sub, int i, int w, int h) { uint8_t f[30] = { 30, 0x24, sub, i, 0, w, w >> 8, h, h >> 8 }; add(f, 30); }
++int main(void)
++{
++    cam_formats_t f;
++    add((uint8_t[]){ 9, 2, 0, 0, 2, 1, 0, 0x80, 250 }, 9);
++    add((uint8_t[]){ 9, 4, 0, 0, 1, 0x0E, 1, 0, 0 }, 9);
++    add((uint8_t[]){ 13, 0x24, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1 }, 13);
++    add((uint8_t[]){ 9, 4, 1, 0, 0, 0x0E, 2, 0, 0 }, 9);
++    add((uint8_t[]){ 11, 0x24, 6, 1, 3, 1, 1, 0, 0, 0, 0 }, 11);
++    frame(7, 1, 1920, 1080); frame(7, 2, 1280, 720); frame(7, 3, 640, 480); frame(7, 4, 320, 240); frame(7, 5, 640, 480); frame(7, 6, 800, 600);
++    uint8_t y[27] = { 27, 0x24, 4 }; add(y, 27); frame(5, 1, 640, 480);
++    add((uint8_t[]){ 9, 4, 2, 0, 1, 1, 2, 0, 0 }, 9);          /* audio: its 0x24 07 is no frame */
++    frame(7, 9, 111, 222);
++    cam_formats(d, n, &f);
++    for (int i = 0; i < f.n; i++) printf("%dx%d ", f.size[i].w, f.size[i].h);
++    printf("video %d yuv %d other %d\n", f.video, f.yuv, f.other);
++    assert(f.n == 5 && f.video && f.yuv && !f.other && f.size[0].w == 640 && f.size[1].w == 800 && f.size[4].w == 1920);
++    for (size_t l = 0; l <= n; l++) cam_formats(d, l, &f);     /* cut anywhere: no reading past the end */
++    d[9] = 0; cam_formats(d, n, &f); assert(!f.video);         /* a length of 0 stops it */
++    puts("ok");
++}
 diff --git a/tests/host/fat_repair_test.c b/tests/host/fat_repair_test.c
 new file mode 100644
 index 0000000..dfffdaa
