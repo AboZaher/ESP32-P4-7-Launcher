@@ -1,9 +1,9 @@
 diff --git a/README_ZAHER.md b/README_ZAHER.md
 new file mode 100644
-index 0000000..a25aa96
+index 0000000..57e179e
 --- /dev/null
 +++ b/README_ZAHER.md
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +# ZAHER Launcher
 +
 +גרסה אישית של ה-ESP32-P4 Launcher (מבוססת על 0.52.1 של giltal/ESP32_P4_Launcher), ללוחות Guition 4.3" ו-7" (JC1060P470C), שבב v1.x או v3.x.
@@ -14,7 +14,8 @@ index 0000000..a25aa96
 +- **שעון ישראל:** אזור הזמן ברירת המחדל הוא **Israel - Jerusalem** (חורף/קיץ אוטומטי). אזור זמן שנשמר בגרסה המקורית לא נלקח.
 +- **Wi-Fi:** מתחברים פעם אחת ב-Settings → Wi-Fi, והלוח מתחבר לבד בכל הפעלה ומעדכן את השעה מהאינטרנט.
 +- **מצלמה:** אריח **Camera** במסך הבית, ליד ה-Store. בלוח עם מצלמה מובנית (Guition 7", OV02C10) היא מוצגת על כל המסך; הכפתור למעלה מימין מפעיל ומכבה תמונת מראה.
-+  - בלוח בלי מצלמה מובנית: מצלמת USB (UVC, MJPEG) ביציאת ה-USB של הלוח. הכפתור למעלה מימין מחליף בין high speed ל-full speed (הלוח מופעל מחדש).
++  - הכפתור **Camera: built-in / USB** מחליף בין המצלמה המובנית למצלמת USB (נשמר).
++  - מצלמת USB (UVC, MJPEG) ביציאת ה-USB של הלוח. הכפתור למעלה מימין מחליף בין high speed ל-full speed (הלוח מופעל מחדש).
 +- **כרטיס SD בלוח 7" עם שבב v3.x:** עובד מההתחלה ב-1-bit, כי כתיבה ב-4-bit נכשלת בלוחות v3.2 ועלולה לפגום בקבצים.
 +- **עדכון אונליין של הלאנצ'ר כבוי:** הגרסה של המורה הייתה מחליפה את הגרסה הזאת. החנות (אפליקציות) ועדכון שבב ה-Wi-Fi עובדים כרגיל.
 +
@@ -2909,7 +2910,7 @@ index 87ecc07..6d55c59 100644
  			fs->winsect = sect;
  		}
 diff --git a/components/lx_common/include/lx_common.h b/components/lx_common/include/lx_common.h
-index 7568dc7..2873f2c 100644
+index 7568dc7..09b9d85 100644
 --- a/components/lx_common/include/lx_common.h
 +++ b/components/lx_common/include/lx_common.h
 @@ -6,8 +6,11 @@
@@ -2917,7 +2918,7 @@ index 7568dc7..2873f2c 100644
  #include "sdkconfig.h"
  
 -#define LX_LAUNCHER_VERSION  "0.52.1"
-+#define LX_LAUNCHER_VERSION  "0.52.102"
++#define LX_LAUNCHER_VERSION  "0.52.103"
  #define LX_ABI_STRING        "2.0-preview"
 +/* ZAHER edition: a personal build. The original release's online update would replace it, so it is
 + * never offered (Settings -> Update still takes /sd/update/launcher.bin and the Wi-Fi chip's firmware) */
@@ -3803,16 +3804,16 @@ index 2814a38..67eb6e3 100644
  # lv_mem_psram.c is LVGL's allocator (CONFIG_LV_USE_CUSTOM_MALLOC): only LVGL calls it, and LVGL's
 diff --git a/launcher/main/camera.c b/launcher/main/camera.c
 new file mode 100644
-index 0000000..4c8a774
+index 0000000..3375aa8
 --- /dev/null
 +++ b/launcher/main/camera.c
-@@ -0,0 +1,659 @@
+@@ -0,0 +1,702 @@
 +/*
 + * ZAHER edition: camera viewer. A tile on the home screen beside the Store opens it.
 + *
 + * Boards with a built-in camera (bsp_camera_*, e.g. the OV02C10 of the Guition 7") show that one: the PPA
-+ * scales each frame to the whole screen; the button at the top right mirrors the picture. USB cameras are
-+ * only looked for on boards without one, as follows.
++ * scales each frame to the whole screen; the button at the top right mirrors the picture. The button beside it
++ * picks the built-in or a USB camera (remembered: NVS "cam_usb"); boards without a built-in one have USB only.
 + *
 + * A UVC camera on the board's USB host port (espressif/usb_host_uvc, a client of the USB host
 + * library beside the launcher's HID and XInput drivers) streams MJPEG; the camera task decodes each
@@ -3839,6 +3840,7 @@ index 0000000..4c8a774
 +#include "esp_heap_caps.h"
 +#include "esp_system.h"
 +#include "esp_timer.h"
++#include "nvs.h"
 +#include "freertos/FreeRTOS.h"
 +#include "freertos/task.h"
 +#include "freertos/queue.h"
@@ -3864,6 +3866,7 @@ index 0000000..4c8a774
 +static TaskHandle_t s_task;
 +static QueueHandle_t s_frames;                  /* uvc_host_frame_t * from frame_cb */
 +static volatile bool s_want;                    /* the screen is open: stream */
++static volatile bool s_use_usb;                 /* the user picked the USB camera (home sets) */
 +static volatile bool s_gone;                    /* the camera was unplugged (its stream is closed) */
 +static uvc_host_stream_hdl_t s_stream;
 +
@@ -4035,10 +4038,16 @@ index 0000000..4c8a774
 +    if (s_want) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
 +}
 +
++enum { SRC_UNKNOWN, SRC_BUILTIN, SRC_USB };
++static volatile int s_source = SRC_UNKNOWN;     /* what the task runs now */
++static volatile int s_has_builtin = -1;         /* -1: not known yet */
++
++static bool usb_wanted(void) { return s_want && (s_use_usb || s_has_builtin == 0); }
++
 +static bool open_stream(void)
 +{
-+    for (size_t r = 0; r < sizeof(k_res) / sizeof(k_res[0]) && s_want; r++) {
-+        for (size_t f = 0; f < sizeof(k_fps) / sizeof(k_fps[0]) && s_want; f++) {
++    for (size_t r = 0; r < sizeof(k_res) / sizeof(k_res[0]) && usb_wanted(); r++) {
++        for (size_t f = 0; f < sizeof(k_fps) / sizeof(k_fps[0]) && usb_wanted(); f++) {
 +            s_cfg.vs_format.h_res = k_res[r].w;
 +            s_cfg.vs_format.v_res = k_res[r].h;
 +            s_cfg.vs_format.fps = k_fps[f];
@@ -4129,8 +4138,6 @@ index 0000000..4c8a774
 +
 +/* ── The built-in camera (camera task) ────────────────────────────────── */
 +
-+enum { SRC_UNKNOWN, SRC_BUILTIN, SRC_USB };
-+static volatile int s_source = SRC_UNKNOWN;
 +static volatile bool s_mirror = true;           /* the camera faces the user: as in a mirror */
 +static int s_screen_w, s_screen_h;              /* set by camera_open */
 +
@@ -4149,7 +4156,11 @@ index 0000000..4c8a774
 +    static bool broken;                         /* esp_video can't be set up twice: one try */
 +    bsp_camera_info_t info = { 0 };
 +    esp_err_t e = broken ? ESP_FAIL : bsp_camera_init(&info);
-+    if (e == ESP_ERR_NOT_SUPPORTED) return false;
++    if (e == ESP_ERR_NOT_SUPPORTED) {
++        s_has_builtin = 0;
++        return false;
++    }
++    s_has_builtin = 1;
 +    s_source = SRC_BUILTIN;
 +    if (e != ESP_OK) {
 +        if (e != ESP_ERR_NOT_FOUND) broken = true;
@@ -4175,7 +4186,7 @@ index 0000000..4c8a774
 +    }
 +    status("%s: %ux%u", info.sensor, (unsigned)info.w, (unsigned)info.h);
 +    int64_t last_frame = esp_timer_get_time();
-+    while (s_want) {
++    while (s_want && !s_use_usb) {
 +        if (s_ready >= 0) {                             /* the screen hasn't taken the last one */
 +            vTaskDelay(pdMS_TO_TICKS(3));
 +            continue;
@@ -4205,7 +4216,7 @@ index 0000000..4c8a774
 +    }
 +    bsp_camera_stop();
 +    s_streaming = false;
-+    if (!s_want) buffers_free();                        /* the screen closed: give the memory back */
++    if (!s_want || s_use_usb) buffers_free();           /* closed, or the USB camera next: its buffers are others */
 +    return true;
 +}
 +
@@ -4219,10 +4230,8 @@ index 0000000..4c8a774
 +            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 +            continue;
 +        }
-+        if (s_source != SRC_USB) {
-+            if (builtin_run()) continue;
-+            s_source = SRC_USB;
-+        }
++        if (!s_use_usb && s_has_builtin != 0 && builtin_run()) continue;
++        s_source = SRC_USB;
 +        if (!installed) {
 +            const uvc_host_driver_config_t dc = {
 +                .driver_task_stack_size = 4 * 1024,
@@ -4241,7 +4250,7 @@ index 0000000..4c8a774
 +        }
 +        status("Looking for a USB camera...");
 +        if (!open_stream()) {
-+            if (s_want) status("No camera found. Plug a USB (UVC, MJPEG) camera into the USB host port.%s",
++            if (usb_wanted()) status("No camera found. Plug a USB (UVC, MJPEG) camera into the USB host port.%s",
 +                               lx_input_usb_high_speed() ? "" : "\nThe port is at full speed: try USB high speed.");
 +            idle(1000);
 +            continue;
@@ -4261,7 +4270,7 @@ index 0000000..4c8a774
 +        s_ready = -1;                                   /* a frame of the last stream the screen never took */
 +        if (uvc_host_stream_start(s_stream) != ESP_OK) status("The camera did not start streaming.");
 +        int64_t last_frame = esp_timer_get_time();
-+        while (s_want && !s_gone) {
++        while (usb_wanted() && !s_gone) {
 +            uvc_host_frame_t *fr;
 +            if (xQueueReceive(s_frames, &fr, pdMS_TO_TICKS(500)) != pdPASS) {
 +                if (esp_timer_get_time() - last_frame > 3000000) {
@@ -4286,7 +4295,7 @@ index 0000000..4c8a774
 +        s_stream = NULL;
 +        s_streaming = false;
 +        jpeg_del_decoder_engine(dec);
-+        if (!s_want) {                                  /* the screen closed: give the memory back */
++        if (!usb_wanted()) {                            /* the screen closed, or the built-in camera next: give the memory back */
 +            buffers_free();
 +            heap_caps_free(fix);
 +            fix = NULL;
@@ -4299,7 +4308,7 @@ index 0000000..4c8a774
 +
 +/* ── Screen (home task) ───────────────────────────────────────────────── */
 +
-+static lv_obj_t *s_scr, *s_img, *s_status_lbl, *s_info, *s_back, *s_speed;
++static lv_obj_t *s_scr, *s_img, *s_status_lbl, *s_info, *s_back, *s_speed, *s_pick;
 +static lv_image_dsc_t s_dsc[2];
 +static int s_count;
 +static int64_t s_count_since;
@@ -4324,10 +4333,34 @@ index 0000000..4c8a774
 +static void button_text(void)
 +{
 +    s_btn_source = s_source;
++    lv_label_set_text(lv_obj_get_child(s_pick, 0), s_use_usb ? LV_SYMBOL_USB " Camera: USB" : "Camera: built-in");
++    if (s_has_builtin == 0) lv_obj_add_flag(s_pick, LV_OBJ_FLAG_HIDDEN);
 +    lv_label_set_text(lv_obj_get_child(s_speed, 0),
 +                      s_source == SRC_BUILTIN ? (s_mirror ? "Mirror: on" : "Mirror: off") :
 +                      s_source == SRC_UNKNOWN ? "..." :
 +                      lx_input_usb_high_speed() ? LV_SYMBOL_USB " USB: high speed" : LV_SYMBOL_USB " USB: full speed");
++}
++
++/* The built-in or the USB camera. The task lets go of the pictures of the one before, so they leave the screen first */
++static void on_pick(lv_event_t *ev)
++{
++    if (s_source == SRC_UNKNOWN) return;
++    lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);
++    s_shown = -1;
++    s_ready = -1;
++    s_shown_w = s_shown_h = 0;
++    s_use_usb = !s_use_usb;
++    s_source = SRC_UNKNOWN;                             /* until the task has changed over */
++    if (s_task) xTaskNotifyGive(s_task);
++    lv_label_set_text(s_status_lbl, "Starting the camera...");
++    lv_obj_remove_flag(s_status_lbl, LV_OBJ_FLAG_HIDDEN);
++    button_text();
++    nvs_handle_t h;
++    if (nvs_open("launcher", NVS_READWRITE, &h) == ESP_OK) {
++        nvs_set_u8(h, "cam_usb", s_use_usb ? 1 : 0);
++        nvs_commit(h);
++        nvs_close(h);
++    }
 +}
 +
 +static void on_speed(lv_event_t *ev)
@@ -4364,6 +4397,7 @@ index 0000000..4c8a774
 +
 +    s_back = ui_button(s_scr, 12, 12, 120, LV_SYMBOL_LEFT " Back", on_back);
 +    s_speed = ui_button(s_scr, W - 12 - 250, 12, 250, "", on_speed);
++    s_pick = ui_button(s_scr, W - 12 - 250 - 12 - 230, 12, 230, "", on_pick);
 +    s_info = ui_label(s_scr, &lv_font_montserrat_14, C_DIM, "");
 +    lv_obj_align(s_info, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
 +    (void)H;
@@ -4371,7 +4405,16 @@ index 0000000..4c8a774
 +
 +void camera_open(void)
 +{
-+    if (!s_scr) build();
++    if (!s_scr) {
++        build();
++        nvs_handle_t h;
++        uint8_t v = 0;
++        if (nvs_open("launcher", NVS_READONLY, &h) == ESP_OK) {
++            nvs_get_u8(h, "cam_usb", &v);
++            nvs_close(h);
++        }
++        s_use_usb = v != 0;
++    }
 +    if (!s_frames) s_frames = xQueueCreate(FRAME_QUEUE, sizeof(uvc_host_frame_t *));
 +    s_screen_w = 800 + ui_dx();
 +    s_screen_h = 480 + ui_dy();
@@ -4392,6 +4435,7 @@ index 0000000..4c8a774
 +    lv_screen_load(s_scr);
 +    ui_focus_clear();
 +    ui_focus_add(s_back);
++    if (s_has_builtin != 0) ui_focus_add(s_pick);
 +    ui_focus_add(s_speed);
 +    ui_focus_set(s_back);
 +}
@@ -4423,7 +4467,7 @@ index 0000000..4c8a774
 +        s_shown_w = s_shown_h = 0;
 +    }
 +    int r = s_ready;
-+    if (r >= 0 && s_want && s_streaming) {
++    if (r >= 0 && s_want && s_streaming && s_source == (s_use_usb || s_has_builtin == 0 ? SRC_USB : SRC_BUILTIN)) {
 +        lv_image_dsc_t *d = &s_dsc[r];
 +        memset(d, 0, sizeof(*d));
 +        d->header.magic = LV_IMAGE_HEADER_MAGIC;
