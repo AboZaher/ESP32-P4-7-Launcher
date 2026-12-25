@@ -450,10 +450,19 @@ index 2fbd262..02ab74a 100644
 +    if (s_codec_if && s_codec_if->set_mic_gain) s_codec_if->set_mic_gain(s_codec_if, (float)db);
 +}
 diff --git a/boards/guition_p4_43/board/board_buttons.c b/boards/guition_p4_43/board/board_buttons.c
-index 544dfbe..5072aa4 100644
+index 544dfbe..bd6a974 100644
 --- a/boards/guition_p4_43/board/board_buttons.c
 +++ b/boards/guition_p4_43/board/board_buttons.c
-@@ -29,6 +29,10 @@ static const char *TAG = "bsp_buttons";
+@@ -14,6 +14,8 @@
+ 
+ #include "esp_log.h"
+ #include "esp_adc/adc_oneshot.h"
++#include "esp_adc/adc_cali.h"
++#include "esp_adc/adc_cali_scheme.h"
+ #include "driver/gpio.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
+@@ -29,6 +31,10 @@ static const char *TAG = "bsp_buttons";
  #define PADDLE_RAW_MIN  5
  #define PADDLE_RAW_MAX  3340
  
@@ -464,7 +473,7 @@ index 544dfbe..5072aa4 100644
  static const struct { int gpio; uint32_t bit; } s_digital[] = {
      { BOARD_PAD_L1,     BSP_BTN_L1 },
      { BOARD_PAD_R1,     BSP_BTN_R1 },
-@@ -81,12 +85,12 @@ esp_err_t bsp_buttons_init(void)
+@@ -81,12 +87,12 @@ esp_err_t bsp_buttons_init(void)
      }
  
      /* The paddle has no presence signal; it reads as a pot on GPIO 51 */
@@ -479,6 +488,37 @@ index 544dfbe..5072aa4 100644
          ESP_LOGI(TAG, "GPIO gamepad not connected (GPIO %d high with pull-up)", BOARD_PAD_DETECT);
          return s_paddle ? ESP_OK : ESP_ERR_NOT_FOUND;
      }
+@@ -155,3 +161,30 @@ int bsp_analog_read(int ch)
+     if (raw > PADDLE_RAW_MAX) raw = PADDLE_RAW_MAX;
+     return (raw - PADDLE_RAW_MIN) * 65535 / (PADDLE_RAW_MAX - PADDLE_RAW_MIN);
+ }
++
++/* Analogue inputs for apps on the header: GPIO 49..52 are ADC2 channels, the converter the battery uses too */
++int bsp_app_adc_read(int pin, int *mv, uint64_t *mask)
++{
++    static adc_cali_handle_t cali;
++    static bool tried;
++    const uint64_t pins = BOARD_GPIO_PADS || !s_adc ? 0 : 0xFull << 49;
++    if (mask) *mask = pins;
++    if (pin < 0) return 0;
++    if (pin > 63 || !(pins >> pin & 1)) return -1;
++    if (!tried) {
++        tried = true;
++        adc_cali_curve_fitting_config_t c = { .unit_id = ADC_UNIT_2, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12 };
++        if (adc_cali_create_scheme_curve_fitting(&c, &cali) != ESP_OK) cali = NULL;      /* no calibration in the chip */
++    }
++    adc_channel_t ch;
++    if (!adc_channel(pin, &ch)) return -1;
++    int raw = 0, v = 0;
++    for (int i = 0; i < 5; i++) {
++        if (adc_oneshot_read(s_adc, ch, &raw) == ESP_OK) {
++            if (mv) *mv = cali && adc_cali_raw_to_voltage(cali, raw, &v) == ESP_OK ? v : raw * 3300 / 4095;
++            return raw;
++        }
++        vTaskDelay(1);
++    }
++    return -2;
++}
 diff --git a/boards/guition_p4_43/board/board_pins.h b/boards/guition_p4_43/board/board_pins.h
 index 7bdde86..536d79c 100644
 --- a/boards/guition_p4_43/board/board_pins.h
@@ -511,6 +551,44 @@ index 4038120..8e3acef 100644
          host.pwr_ctrl_handle = pwr;
  
          sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+diff --git a/components/bsp/include/bsp.h b/components/bsp/include/bsp.h
+index 6f96515..753025a 100644
+--- a/components/bsp/include/bsp.h
++++ b/components/bsp/include/bsp.h
+@@ -254,6 +254,9 @@ esp_err_t bsp_camera_control_get(int id, int32_t *value, int32_t *min, int32_t *
+  * its interrupts. Asked at each app start (a board may leave out pins an add-on it found uses). Boards that
+  * don't define it give apps no pins (weak version in the launcher answers 0). */
+ uint64_t bsp_app_gpio_mask(void);
++/* Analogue inputs for apps: 0..4095 from one of the free pins, -1 = not an analogue pin of a converter the board
++ * runs, -2 = busy. pin -1: sets *mask to the analogue pins and returns 0. */
++int bsp_app_adc_read(int pin, int *mv, uint64_t *mask);
+ 
+ /* ── ESP32-C6 on SDIO (esp_hosted) ───────────────────────────────────────────
+  * How the board wires its C6, handed to esp_hosted before it starts (lx_net_hosted_start, right after
+diff --git a/components/bsp/include/bsp_board_rename.h b/components/bsp/include/bsp_board_rename.h
+index d7c09b7..b0d69a8 100644
+--- a/components/bsp/include/bsp_board_rename.h
++++ b/components/bsp/include/bsp_board_rename.h
+@@ -51,6 +51,7 @@
+ #define bsp_set_charge BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_set_charge)
+ #define bsp_power_off BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_power_off)
+ #define bsp_app_gpio_mask BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_app_gpio_mask)
++#define bsp_app_adc_read BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_app_adc_read)
+ #define bsp_c6_sdio BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_c6_sdio)
+ #define bsp_wifi_max_tx_qdbm BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_wifi_max_tx_qdbm)
+ #define bsp_brownout_level BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_brownout_level)
+diff --git a/components/bsp/include/bsp_fns.h b/components/bsp/include/bsp_fns.h
+index eeb8912..9c1c893 100644
+--- a/components/bsp/include/bsp_fns.h
++++ b/components/bsp/include/bsp_fns.h
+@@ -45,6 +45,7 @@ BSP_FN(esp_err_t, power_read, (bsp_power_t *out), (out), ESP_ERR_NOT_SUPPORTED)
+ BSP_FN(esp_err_t, set_charge, (bool on), (on), ESP_ERR_NOT_SUPPORTED)
+ BSP_FN(esp_err_t, power_off, (void), (), ESP_ERR_NOT_SUPPORTED)
+ BSP_FN(uint64_t, app_gpio_mask, (void), (), 0)
++BSP_FN(int, app_adc_read, (int pin, int *mv, uint64_t *mask), (pin, mv, mask), -1)
+ BSP_FN(const bsp_c6_sdio_t *, c6_sdio, (void), (), NULL)
+ BSP_FN(int, wifi_max_tx_qdbm, (void), (), 0)
+ BSP_FN(int, brownout_level, (void), (), -1)
 diff --git a/components/esp_driver_sdmmc/CMakeLists.txt b/components/esp_driver_sdmmc/CMakeLists.txt
 new file mode 100644
 index 0000000..fd94c42
@@ -3118,7 +3196,7 @@ index 87ecc07..6d55c59 100644
  			fs->winsect = sect;
  		}
 diff --git a/components/lx_common/include/lx_common.h b/components/lx_common/include/lx_common.h
-index 7568dc7..fca6a94 100644
+index 7568dc7..5cafeec 100644
 --- a/components/lx_common/include/lx_common.h
 +++ b/components/lx_common/include/lx_common.h
 @@ -6,8 +6,11 @@
@@ -3126,7 +3204,7 @@ index 7568dc7..fca6a94 100644
  #include "sdkconfig.h"
  
 -#define LX_LAUNCHER_VERSION  "0.52.1"
-+#define LX_LAUNCHER_VERSION  "0.52.110"
++#define LX_LAUNCHER_VERSION  "0.52.111"
  #define LX_ABI_STRING        "2.0-preview"
 +/* ZAHER edition: a personal build. The original release's online update would replace it, so it is
 + * never offered (Settings -> Update still takes /sd/update/launcher.bin and the Wi-Fi chip's firmware) */
@@ -3193,11 +3271,69 @@ index a9cab16..a679625 100644
  esp_err_t lx_comp_frame_scale_yuv(const void *frame, int fw, int fh, void *out, int w, int h, size_t out_size)
  {
      if (!s_lock || !frame || !out || (w & 1) || (h & 1) || w < 16 || h < 16 || w > fw || h > fh ||
+diff --git a/components/lx_devlink/include/lx_devlink.h b/components/lx_devlink/include/lx_devlink.h
+index 3ef6463..de508e8 100644
+--- a/components/lx_devlink/include/lx_devlink.h
++++ b/components/lx_devlink/include/lx_devlink.h
+@@ -20,6 +20,12 @@ void lx_devlink_early_init(void);
+ esp_err_t lx_devlink_start(void);
+ /* Stops (true) and restarts (false) DevLink while an app has USB-C as a device of its own (lx_usbd). */
+ void lx_devlink_pause(bool pause);
++/* An app takes the USB serial port for itself (the PINX interface): DevLink sends nothing on it and hands every byte
++ * received to lx_devlink_app_serial_read; the host's DTR / RTS no longer reset the chip. */
++esp_err_t lx_devlink_app_serial(bool take);
++int  lx_devlink_app_serial_read(void *buf, int len, uint32_t timeout_ms);
++int  lx_devlink_app_serial_write(const void *buf, int len, uint32_t timeout_ms);
++bool lx_devlink_app_serial_connected(void);
+ /* Freeze commands for a pending storage-mode reboot, unless a transfer/app is active. */
+ bool lx_devlink_prepare_storage_restart(void);
+ /* DevLink over the network (TCP, CONFIG_LX_DEVLINK_TCP): switched on and off in Settings -> Wi-Fi,
 diff --git a/components/lx_devlink/lx_devlink.c b/components/lx_devlink/lx_devlink.c
-index 9878a1d..023456b 100644
+index 9878a1d..c8d2497 100644
 --- a/components/lx_devlink/lx_devlink.c
 +++ b/components/lx_devlink/lx_devlink.c
-@@ -353,11 +353,12 @@ static void h_info(uint16_t seq)
+@@ -39,6 +39,10 @@
+ #include "esp_core_dump.h"
+ #include "nvs.h"
+ #include "driver/usb_serial_jtag.h"
++#include "soc/reg_base.h"
++#include "soc/soc.h"
++#include "freertos/stream_buffer.h"
++#include "freertos/idf_additions.h"
+ #include "driver/uart.h"
+ #include "lwip/sockets.h"
+ #include "lwip/netdb.h"
+@@ -64,6 +68,8 @@ static volatile bool     s_tcp_authenticated;
+ static uint32_t          s_tcp_pin;
+ #endif
+ static volatile bool     s_paused;    /* an app has USB-C (lx_usbd): nothing goes to the serial/JTAG unit */
++static volatile bool     s_app_serial;  /* an app has the serial port (lx_devlink_app_serial) */
++static StreamBufferHandle_t s_app_rx;
+ static volatile dl_transport_t s_reply_transport = DL_TRANSPORT_SERIAL;
+ static uint8_t          *s_rx;        /* request payload  */
+ static char             *s_tx;        /* response scratch */
+@@ -99,9 +105,9 @@ static bool serial_host_alive(void)
+ {
+     int64_t now = esp_timer_get_time();
+ #if CONFIG_LX_DEVLINK_UART
+-    return !s_paused && now - s_last_serial_host_us < HOST_ALIVE_US;
++    return !s_paused && !s_app_serial && now - s_last_serial_host_us < HOST_ALIVE_US;
+ #else
+-    return !s_paused && usb_serial_jtag_is_connected() &&
++    return !s_paused && !s_app_serial && usb_serial_jtag_is_connected() &&
+            now - s_last_serial_host_us < HOST_ALIVE_US;
+ #endif
+ }
+@@ -158,7 +164,7 @@ static bool dl_send_on(dl_transport_t transport, uint8_t type, uint8_t flags, ui
+     crc = lx_crc32(crc, payload, len);
+ 
+     if (transport == DL_TRANSPORT_SERIAL) {
+-        if (s_paused || xSemaphoreTake(s_tx_lock, lock_to) != pdTRUE) return false;
++        if (s_paused || s_app_serial || xSemaphoreTake(s_tx_lock, lock_to) != pdTRUE) return false;
+         TickType_t to = pdMS_TO_TICKS(1000);
+         bool ok = serial_write_all(hdr, sizeof(hdr), to) &&
+                   (!len || serial_write_all(payload, len, to)) &&
+@@ -353,11 +359,12 @@ static void h_info(uint16_t seq)
          jcat(&j, ",\"touch\":");
          jstr(&j, touch);
      }
@@ -3211,6 +3347,95 @@ index 9878a1d..023456b 100644
           esp_timer_get_time() / 1000,
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
           (unsigned)heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+@@ -1018,7 +1025,15 @@ static void devlink_task(void *arg)
+ #if CONFIG_LX_DEVLINK_UART
+         if (uart_read_bytes(DEVLINK_UART, &c, 1, portMAX_DELAY) != 1 || c != DL_SOF0) continue;
+ #else
+-        if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1 || c != DL_SOF0) continue;
++        if (s_app_serial) {
++            int n = usb_serial_jtag_read_bytes(s_rx, 512, pdMS_TO_TICKS(20));
++            for (int done = 0; done < n && s_app_serial;)
++                done += xStreamBufferSend(s_app_rx, s_rx + done, n - done, pdMS_TO_TICKS(50));
++            continue;
++        }
++        if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) continue;
++        if (s_app_serial) { xStreamBufferSend(s_app_rx, &c, 1, 0); continue; }     /* taken while it waited */
++        if (c != DL_SOF0) continue;
+ #endif
+         if (!read_exact(&c, 1, RX_TIMEOUT_MS) || c != DL_SOF1) continue;
+         hdr[0] = DL_SOF0; hdr[1] = DL_SOF1;
+@@ -1222,6 +1237,63 @@ void lx_devlink_pause(bool pause)
+ #endif
+ }
+ 
++/* USB_SERIAL_JTAG_CHIP_RST_REG, bit 2 = USB_UART_CHIP_RST_DIS (the two chip generations name it differently) */
++#define JTAG_CHIP_RST_REG (DR_REG_USB_SERIAL_JTAG_BASE + 0x4c)
++
++esp_err_t lx_devlink_app_serial(bool take)
++{
++#if CONFIG_LX_DEVLINK_UART
++    return take ? ESP_ERR_NOT_SUPPORTED : ESP_OK;
++#else
++    if (take == s_app_serial) return ESP_OK;
++    if (take) {
++        if (s_paused || !s_tx_lock) return ESP_ERR_NOT_SUPPORTED;
++        if (!s_app_rx) s_app_rx = xStreamBufferCreateWithCaps(8 * 1024, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        if (!s_app_rx) return ESP_ERR_NO_MEM;
++        xStreamBufferReset(s_app_rx);
++        xSemaphoreTake(s_tx_lock, pdMS_TO_TICKS(1000));                  /* no frame is cut in half */
++        s_app_serial = true;
++        xSemaphoreGive(s_tx_lock);
++        REG_SET_BIT(JTAG_CHIP_RST_REG, BIT(2));
++    } else {
++        s_app_serial = false;
++        REG_CLR_BIT(JTAG_CHIP_RST_REG, BIT(2));
++        s_last_serial_host_us = -HOST_ALIVE_US;
++    }
++    return ESP_OK;
++#endif
++}
++
++int lx_devlink_app_serial_read(void *buf, int len, uint32_t timeout_ms)
++{
++    return s_app_serial && len > 0 ? (int)xStreamBufferReceive(s_app_rx, buf, len, pdMS_TO_TICKS(timeout_ms)) : 0;
++}
++
++int lx_devlink_app_serial_write(const void *buf, int len, uint32_t timeout_ms)
++{
++#if CONFIG_LX_DEVLINK_UART
++    return 0;
++#else
++    if (!s_app_serial || len <= 0 || !usb_serial_jtag_is_connected()) return 0;
++    int done = 0;
++    while (done < len) {
++        int n = len - done > 1024 ? 1024 : len - done;
++        if (usb_serial_jtag_write_bytes((const uint8_t *)buf + done, n, pdMS_TO_TICKS(timeout_ms)) != n) break;
++        done += n;
++    }
++    return done;
++#endif
++}
++
++bool lx_devlink_app_serial_connected(void)
++{
++#if CONFIG_LX_DEVLINK_UART
++    return false;
++#else
++    return usb_serial_jtag_is_connected();
++#endif
++}
++
+ static TaskHandle_t s_tcp_task;
+ static bool s_tcp_ready;             /* the PIN loaded: the task starts the first time it is switched on */
+ 
+@@ -1324,6 +1396,7 @@ esp_err_t lx_devlink_start(void)
+         return err;
+     }
+ #else
++    REG_CLR_BIT(JTAG_CHIP_RST_REG, BIT(2));      /* a crash while an app had the port may have left it set */
+     usb_serial_jtag_driver_config_t cfg = {
+         .rx_buffer_size = 40 * 1024,
+         .tx_buffer_size = 20 * 1024,    /* over 16 KB (SPIRAM_MALLOC_ALWAYSINTERNAL): the ring goes to PSRAM like the
 diff --git a/components/lx_input/include/lx_input.h b/components/lx_input/include/lx_input.h
 index 8f45c6f..f75e4d9 100644
 --- a/components/lx_input/include/lx_input.h
@@ -3249,6 +3474,22 @@ index 9047a46..034d261 100644
  esp_err_t lx_input_usb_start(void)
  {
  #if CONFIG_USB_HOST_HUBS_SUPPORTED
+diff --git a/components/lx_loader/CMakeLists.txt b/components/lx_loader/CMakeLists.txt
+index b0834d7..cafbe92 100644
+--- a/components/lx_loader/CMakeLists.txt
++++ b/components/lx_loader/CMakeLists.txt
+@@ -1,9 +1,9 @@
+ idf_component_register(
+-    SRCS "lx_app.c" "lx_services.c" "lx_svc_disp.c" "lx_svc_audio.c" "lx_svc_mic.c" "lx_svc_usb_mic.c" "lx_svc_input.c" "lx_svc_thrd.c" "lx_svc_ui.c" "lx_svc_net.c" "lx_svc_ble.c" "lx_svc_ble_bd.c" "lx_bt.c" "lx_bt_usb.c" "lx_bt_speaker.c" "lx_bt_pads.c" "lx_bt_testpad.c" "lx_lpram.c" "lx_svc_usbh.c" "lx_svc_pwr.c" "lx_svc_irq.c" "lx_svc_codec.c" "lx_svc_cam.c" "lx_mp4.c" "lx_demux.c" "lx_svc_espn.c"
++    SRCS "lx_app.c" "lx_services.c" "lx_svc_disp.c" "lx_svc_audio.c" "lx_svc_mic.c" "lx_svc_usb_mic.c" "lx_svc_input.c" "lx_svc_thrd.c" "lx_svc_ui.c" "lx_svc_net.c" "lx_svc_ble.c" "lx_svc_ble_bd.c" "lx_bt.c" "lx_bt_usb.c" "lx_bt_speaker.c" "lx_bt_pads.c" "lx_bt_testpad.c" "lx_lpram.c" "lx_svc_usbh.c" "lx_svc_pwr.c" "lx_svc_irq.c" "lx_svc_pinx.c" "lx_svc_codec.c" "lx_svc_cam.c" "lx_mp4.c" "lx_demux.c" "lx_svc_espn.c"
+     INCLUDE_DIRS "include"
+     PRIV_INCLUDE_DIRS "."
+     REQUIRES papp_abi esp_mm
+-    PRIV_REQUIRES lx_common esp_psram bsp lx_comp lx_audio lx_input esp_timer heap esp_system lx_ui lx_net lx_usbdisk lwip mbedtls esp_hw_support fatfs bt espressif__esp_hosted usb lx_usbd esp_driver_gpio esp_driver_gptimer esp_hid esp_driver_jpeg espressif__esp_audio_codec
++    PRIV_REQUIRES lx_common esp_psram bsp lx_comp lx_audio lx_input esp_timer heap esp_system lx_ui lx_net lx_usbdisk lwip mbedtls esp_hw_support fatfs bt espressif__esp_hosted usb lx_usbd esp_driver_gpio esp_driver_gptimer esp_driver_ledc lx_devlink esp_hid esp_driver_jpeg espressif__esp_audio_codec
+ )
+ 
+ # BLE: esp_hosted 2.x starts the C6's controller on request; 1.4 (Tab5) runs it from the C6's boot
 diff --git a/components/lx_loader/lx_app.c b/components/lx_loader/lx_app.c
 index 4900fae..75cf77c 100644
 --- a/components/lx_loader/lx_app.c
@@ -3274,6 +3515,273 @@ index 4900fae..75cf77c 100644
      void *iobuf = lx_file_fast_io(f);
      image_source_t source = { image_read_file, f };
      esp_err_t e = load_image(a, &source, err, err_len);
+diff --git a/components/lx_loader/lx_services.c b/components/lx_loader/lx_services.c
+index 48a2d25..806106b 100644
+--- a/components/lx_loader/lx_services.c
++++ b/components/lx_loader/lx_services.c
+@@ -1043,6 +1043,7 @@ static const papp_iface_hdr_t *const s_registry[] = {
+     &lx_if_pwr.hdr,
+     &lx_if_hidd.hdr,
+     &lx_if_irq.hdr,
++    &lx_if_pinx.hdr,
+     &lx_if_codc.hdr,
+     &lx_if_cam.hdr,
+     &lx_if_espn.hdr,
+@@ -1084,6 +1085,7 @@ void lx_svc_begin_run(void)
+ void lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *leaked_files)
+ {
+     uint32_t na = 0, nb = 0, nf = 0;
++    lx_svc_pinx_end_run();
+     lx_svc_irq_end_run();       /* first: no interrupt may run app code or touch its memory after this */
+     lx_input_rumble_stop();     /* motors the app left running */
+     for (uint32_t i = 0; i < s_ptr_cap; i++) {
+diff --git a/components/lx_loader/lx_services.h b/components/lx_loader/lx_services.h
+index 06036dd..5ffb4c2 100644
+--- a/components/lx_loader/lx_services.h
++++ b/components/lx_loader/lx_services.h
+@@ -72,6 +72,8 @@ bool lx_svc_usbh_iso_stop(papp_usb_dev_t *d);   /* false: a transfer did not com
+ bool   lx_svc_usb_mic_open(int gain_db, uint32_t *rate);
+ size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
+ void   lx_svc_usb_mic_close(void);
++extern const papp_if_pinx_t lx_if_pinx;
++void lx_svc_pinx_end_run(void);             /* lx_svc_pinx.c: PWM, analogue pins and the serial port given back */
+ void lx_svc_codec_init(void);                /* lx_svc_codec.c: the hardware JPEG engine */
+ void lx_svc_codec_end_run(void);
+ void lx_svc_irq_init(void);                 /* lx_svc_irq.c: GPIO pins and timers for apps */
+diff --git a/components/lx_loader/lx_svc_pinx.c b/components/lx_loader/lx_svc_pinx.c
+new file mode 100644
+index 0000000..b86c981
+--- /dev/null
++++ b/components/lx_loader/lx_svc_pinx.c
+@@ -0,0 +1,228 @@
++/*
++ * PINX: analogue inputs, PWM (LEDC) and the USB serial port for apps (papp_abi.h). ZAHER edition.
++ *
++ * LEDC timer 0 and channels 0-1 belong to the boards (backlight), so apps have timers 1-3 = three frequencies
++ * at once, and channels 2-7. The serial port is DevLink's (lx_devlink_app_serial).
++ */
++#include <string.h>
++#include "lx_services.h"
++#include "bsp.h"
++#include "lx_devlink.h"
++
++#include "freertos/FreeRTOS.h"
++#include "freertos/semphr.h"
++#include "driver/gpio.h"
++#include "driver/ledc.h"
++#include "esp_log.h"
++#include "esp_private/esp_gpio_reserve.h"
++
++static const char *TAG = "lx_pinx";
++
++#define N_CH      6
++#define FIRST_CH  2
++#define N_TM      3
++#define FIRST_TM  1
++#define LEDC_HZ   80000000u             /* the PLL clock LEDC_AUTO_CLK takes for every frequency here */
++
++static struct { bool used; uint8_t pin, tm; } s_ch[N_CH];
++static struct { uint32_t hz; uint8_t bits; } s_tm[N_TM];
++static uint64_t s_used;                 /* pins with PWM or analogue: plain inputs again at the end */
++static bool s_serial;
++static StaticSemaphore_t s_lock_buf;
++static SemaphoreHandle_t s_lock;
++
++static void lock(void)
++{
++    static portMUX_TYPE once = portMUX_INITIALIZER_UNLOCKED;
++    portENTER_CRITICAL(&once);
++    if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
++    portEXIT_CRITICAL(&once);
++    xSemaphoreTake(s_lock, portMAX_DELAY);
++}
++static void unlock(void) { xSemaphoreGive(s_lock); }
++
++static bool free_pin(int pin) { return pin >= 0 && pin < 64 && (bsp_app_gpio_mask() >> pin & 1); }
++
++static int find_ch(int pin)
++{
++    for (int i = 0; i < N_CH; i++) if (s_ch[i].used && s_ch[i].pin == pin) return i;
++    return -1;
++}
++
++static int users(int tm)
++{
++    int n = 0;
++    for (int i = 0; i < N_CH; i++) n += s_ch[i].used && s_ch[i].tm == tm;
++    return n;
++}
++
++static void release_locked(int pin)
++{
++    int c = find_ch(pin);
++    if (c >= 0) {
++        ledc_stop(LEDC_LOW_SPEED_MODE, FIRST_CH + c, 0);
++        s_ch[c].used = false;
++    }
++    if (s_used >> pin & 1) {
++        esp_gpio_revoke(BIT64(pin));
++        gpio_reset_pin(pin);
++        gpio_set_pull_mode(pin, GPIO_FLOATING);
++        s_used &= ~(1ULL << pin);
++    }
++}
++
++static uint64_t px_adc_mask(void)
++{
++    SVC_ENTER();
++    uint64_t m = 0;
++    bsp_app_adc_read(-1, NULL, &m);
++    m &= bsp_app_gpio_mask();
++    SVC_LEAVE();
++    return m;
++}
++
++static int px_adc_read(int pin, int *mv)
++{
++    if (!free_pin(pin)) return PAPP_E_ARG;
++    SVC_ENTER();
++    lock();
++    int r = PAPP_E_ARG, v = 0;
++    if (find_ch(pin) < 0) {
++        r = bsp_app_adc_read(pin, &v, NULL);
++        if (r >= 0) s_used |= 1ULL << pin;
++        else r = r == -2 ? PAPP_E_TIMEOUT : PAPP_E_ARG;
++    }
++    unlock();
++    SVC_LEAVE();
++    if (mv) *mv = v;
++    return r;
++}
++
++static int pwm_locked(int pin, uint32_t hz, uint32_t duty)
++{
++    int c = find_ch(pin), old = c >= 0 ? s_ch[c].tm : -1, t = -1;
++    if (c < 0) for (int i = 0; i < N_CH && c < 0; i++) if (!s_ch[i].used) c = i;
++    if (c < 0) return PAPP_E_LIMIT;
++    for (int i = 0; i < N_TM; i++) if (s_tm[i].hz == hz && users(i)) t = i;       /* the same frequency: shared */
++    if (t < 0 && old >= 0 && users(old) == 1) t = old;
++    for (int i = 0; i < N_TM && t < 0; i++) if (!users(i)) t = i;
++    if (t < 0) return PAPP_E_LIMIT;
++    if (s_tm[t].hz != hz || !users(t)) {
++        int bits = 14;                                                          /* the divider must be 1 .. 1023 */
++        while (bits < 19 && ((uint64_t)hz << bits) * 1000 < LEDC_HZ) bits++;
++        while (bits > 1 && ((uint64_t)hz << bits) > LEDC_HZ) bits--;
++        ledc_timer_config_t tc = {
++            .speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = FIRST_TM + t, .duty_resolution = bits,
++            .freq_hz = hz, .clk_cfg = LEDC_AUTO_CLK,
++        };
++        esp_err_t e = ledc_timer_config(&tc);
++        if (e != ESP_OK) { ESP_LOGW(TAG, "PWM %lu Hz: %s", (unsigned long)hz, esp_err_to_name(e)); return PAPP_E_ARG; }
++        s_tm[t].hz = hz;
++        s_tm[t].bits = bits;
++    }
++    uint32_t d = duty >= 65535 ? 1u << s_tm[t].bits : (uint32_t)(((uint64_t)duty << s_tm[t].bits) / 65535);
++    if (old == t) {
++        ledc_set_duty(LEDC_LOW_SPEED_MODE, FIRST_CH + c, d);
++        ledc_update_duty(LEDC_LOW_SPEED_MODE, FIRST_CH + c);
++        return PAPP_E_OK;
++    }
++    if (old >= 0) release_locked(pin);
++    esp_gpio_revoke(BIT64(pin));
++    ledc_channel_config_t cc = {
++        .gpio_num = pin, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = FIRST_CH + c,
++        .timer_sel = FIRST_TM + t, .duty = d,
++    };
++    if (ledc_channel_config(&cc) != ESP_OK) return PAPP_E_ARG;
++    s_ch[c].used = true;
++    s_ch[c].pin = pin;
++    s_ch[c].tm = t;
++    s_used |= 1ULL << pin;
++    return PAPP_E_OK;
++}
++
++static int px_pwm_set(int pin, uint32_t hz, uint32_t duty)
++{
++    if (!free_pin(pin) || hz < 1 || hz > 10000000) return PAPP_E_ARG;
++    SVC_ENTER();
++    lock();
++    int r = pwm_locked(pin, hz, duty);
++    unlock();
++    SVC_LEAVE();
++    return r;
++}
++
++static int px_pin_release(int pin)
++{
++    if (!free_pin(pin)) return PAPP_E_ARG;
++    SVC_ENTER();
++    lock();
++    release_locked(pin);
++    unlock();
++    SVC_LEAVE();
++    return PAPP_E_OK;
++}
++
++static int px_serial_open(void)
++{
++    SVC_ENTER();
++    esp_err_t e = lx_devlink_app_serial(true);
++    if (e == ESP_OK) s_serial = true;
++    SVC_LEAVE();
++    return e == ESP_OK ? PAPP_E_OK : e == ESP_ERR_NO_MEM ? PAPP_E_NOMEM : PAPP_E_UNSUPPORTED;
++}
++
++static void px_serial_close(void)
++{
++    SVC_ENTER();
++    if (s_serial) { s_serial = false; lx_devlink_app_serial(false); }
++    SVC_LEAVE();
++}
++
++static int px_serial_read(void *buf, int len, uint32_t timeout_ms)
++{
++    if (timeout_ms > 100) timeout_ms = 100;      /* a forced stop waits for the call */
++    SVC_ENTER();
++    int n = s_serial ? lx_devlink_app_serial_read(buf, len, timeout_ms) : 0;
++    SVC_LEAVE();
++    return n;
++}
++
++static int px_serial_write(const void *buf, int len, uint32_t timeout_ms)
++{
++    if (timeout_ms > 200) timeout_ms = 200;
++    SVC_ENTER();
++    int n = s_serial ? lx_devlink_app_serial_write(buf, len, timeout_ms) : 0;
++    SVC_LEAVE();
++    return n;
++}
++
++static bool px_serial_connected(void)
++{
++    SVC_ENTER();
++    bool c = lx_devlink_app_serial_connected();
++    SVC_LEAVE();
++    return c;
++}
++
++const papp_if_pinx_t lx_if_pinx = {
++    .hdr = { PAPP_IF_PINX, PAPP_IF_PINX_VER, sizeof(papp_if_pinx_t) },
++    .adc_mask = px_adc_mask,
++    .adc_read = px_adc_read,
++    .pwm_set = px_pwm_set,
++    .pin_release = px_pin_release,
++    .serial_open = px_serial_open,
++    .serial_close = px_serial_close,
++    .serial_read = px_serial_read,
++    .serial_write = px_serial_write,
++    .serial_connected = px_serial_connected,
++};
++
++/* After the app's threads are gone */
++void lx_svc_pinx_end_run(void)
++{
++    if (s_serial) { s_serial = false; lx_devlink_app_serial(false); }
++    lock();
++    for (int pin = 0; pin < 64; pin++)
++        if (s_used >> pin & 1) release_locked(pin);
++    unlock();
++}
 diff --git a/components/lx_net/lx_net.c b/components/lx_net/lx_net.c
 index af93ca1..83cfb58 100644
 --- a/components/lx_net/lx_net.c
@@ -4230,6 +4738,42 @@ index 0000000..ca800bb
 +    for (int i = 0; i < ZHR_TAG; i++) d |= tag[i] ^ blob[len - ZHR_TAG + i];
 +    return d ? -1 : (long)n;
 +}
+diff --git a/components/papp_abi/include/papp_abi.h b/components/papp_abi/include/papp_abi.h
+index c22b679..03b1d49 100644
+--- a/components/papp_abi/include/papp_abi.h
++++ b/components/papp_abi/include/papp_abi.h
+@@ -1310,6 +1310,31 @@ typedef struct {
+     int  (*core)(papp_irq_t *h);             /* the core its interrupt runs on                 */
+ } papp_if_irq_t;
+ 
++/* ── PINX interface ─────────────────────────────────────────────────────── */
++/* What a MicroPython-like app needs beside IRQ (ZAHER edition, launcher 0.52.111+): analogue inputs and PWM on
++ * the free header pins (IRQ's gpio_mask()), and the USB serial port. Everything goes back at the app's end.
++ *
++ * Serial: the USB serial/JTAG port the computer sees as a COM port. While it is open the launcher's own link on
++ * it (DevLink) is silent, and the computer's DTR / RTS lines no longer restart the board. */
++
++#define PAPP_IF_PINX      PAPP_FOURCC('P', 'I', 'N', 'X')
++#define PAPP_IF_PINX_VER  1
++
++typedef struct {
++    papp_iface_hdr_t hdr;
++    uint64_t (*adc_mask)(void);                       /* bit n = GPIO n can be an analogue input     */
++    int  (*adc_read)(int pin, int *mv);               /* 0..4095 (0..about 3.3 V) and millivolts;
++                                                       * PAPP_E_ARG, TIMEOUT (converter busy)         */
++    /* duty 0..65535. 6 pins at most, with 3 different frequencies (1 Hz .. 10 MHz): else PAPP_E_LIMIT */
++    int  (*pwm_set)(int pin, uint32_t hz, uint32_t duty);
++    int  (*pin_release)(int pin);                     /* PWM / analogue off: a plain input again      */
++    int  (*serial_open)(void);                        /* PAPP_E_OK, UNSUPPORTED, NOMEM                */
++    void (*serial_close)(void);
++    int  (*serial_read)(void *buf, int len, uint32_t timeout_ms);          /* bytes read, 0 = none     */
++    int  (*serial_write)(const void *buf, int len, uint32_t timeout_ms);   /* bytes taken (queued)     */
++    bool (*serial_connected)(void);                   /* a computer is on the cable                   */
++} papp_if_pinx_t;
++
+ /* ── CODC interface ─────────────────────────────────────────────────────── */
+ /* Decoders for video and audio, and the P4's hardware JPEG engine.
+  *
 diff --git a/components/usb/enum.c b/components/usb/enum.c
 index d42dc55..11ef6f1 100644
 --- a/components/usb/enum.c
@@ -24572,6 +25116,39 @@ index 93eb823..2a13cb5 100644
  # IRQ interface (lx_svc_irq.c): app timer interrupts keep running while the caches are off, and a
  # direct handler can re-arm its timer from the interrupt
  CONFIG_GPTIMER_ISR_CACHE_SAFE=y
+diff --git a/papp-sdk/include/papp/papp.h b/papp-sdk/include/papp/papp.h
+index ae1cbda..bbbf89d 100644
+--- a/papp-sdk/include/papp/papp.h
++++ b/papp-sdk/include/papp/papp.h
+@@ -315,6 +315,8 @@ const papp_if_hidd_t *papp_hidd(void);
+  *   if (irq->gpio_attach(5, PAPP_IRQ_FALLING, &c, &h) == PAPP_E_OK)
+  *       papp_irq_thread(h, on_press, NULL, PAPP_PRIO_HIGH); */
+ const papp_if_irq_t *papp_irq(void);
++/* Analogue inputs, PWM and the USB serial port (papp_abi.h has the calls): NULL on launchers before 0.52.111. */
++const papp_if_pinx_t *papp_pinx(void);
+ /* Codecs (papp_abi.h has the calls): the hardware JPEG engine, video and audio decoders, and (hdr.version >= 2,
+  * launcher 0.40) the demuxer: MP4 / MOV / M4A, MP3, ADTS files as packets with times for the decoders.
+  * NULL on launchers before 0.37.
+diff --git a/papp-sdk/runtime/papp_api.c b/papp-sdk/runtime/papp_api.c
+index 7640c52..2803c86 100644
+--- a/papp-sdk/runtime/papp_api.c
++++ b/papp-sdk/runtime/papp_api.c
+@@ -24,6 +24,7 @@ papp_import_t __papp_imports[] = {
+     { PAPP_IF_CAM, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* camera (0.39+, boards with one) */
+     { PAPP_IF_ESPN, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* ESP-NOW (0.39+, a C6 with launcher firmware) */
+     { PAPP_IF_MICR, PAPP_IF_MICR_VER, PAPP_IMPORT_OPTIONAL, 0 }, /* microphone capture */
++    { PAPP_IF_PINX, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* analogue, PWM, USB serial (0.52.111+) */
+ };
+ 
+ #define SYS ((const papp_if_sys_t *)__papp_imports[0].iface)
+@@ -390,6 +391,7 @@ void papp_mic_close(papp_mic_stream_t *s) { if (MICR && s) MICR->close(s); }
+ const papp_if_pwr_t *papp_pwr(void) { return PWR; }
+ const papp_if_hidd_t *papp_hidd(void) { return HIDD; }
+ const papp_if_irq_t  *papp_irq(void)  { return IRQ; }
++const papp_if_pinx_t *papp_pinx(void) { return (const papp_if_pinx_t *)__papp_imports[18].iface; }
+ const papp_if_codc_t *papp_codc(void) { return CODC; }
+ const papp_if_cam_t  *papp_cam(void)  { return CAM; }
+ const papp_if_espn_t *papp_espn(void) { return ESPN; }
 diff --git a/tests/host/camera_formats_test.c b/tests/host/camera_formats_test.c
 new file mode 100644
 index 0000000..f35e7ab
