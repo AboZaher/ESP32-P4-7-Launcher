@@ -1,9 +1,9 @@
 diff --git a/README_ZAHER.md b/README_ZAHER.md
 new file mode 100644
-index 0000000..523cb5e
+index 0000000..c9064cc
 --- /dev/null
 +++ b/README_ZAHER.md
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +# ZAHER Launcher
 +
 +גרסה אישית של ה-ESP32-P4 Launcher (מבוססת על 0.52.1 של giltal/ESP32_P4_Launcher), ללוחות Guition 4.3" ו-7" (JC1060P470C), שבב v1.x או v3.x.
@@ -16,7 +16,9 @@ index 0000000..523cb5e
 +- **מצלמה:** אריח **Camera** במסך הבית, ליד ה-Store. בלוח עם מצלמה מובנית (Guition 7", OV02C10) היא מוצגת על כל המסך; הכפתור למעלה מימין מפעיל ומכבה תמונת מראה.
 +  - הכפתור **Camera: built-in / USB** מחליף בין המצלמה המובנית למצלמת USB (נשמר).
 +  - מצלמת USB (UVC, MJPEG) ביציאת ה-USB של הלוח.
-+- **כרטיס SD בלוח 7" עם שבב v3.x:** עובד מההתחלה ב-1-bit, כי כתיבה ב-4-bit נכשלת בלוחות v3.2 ועלולה לפגום בקבצים.
++- **כרטיס SD עם שבב v3.x (7" ו-4.3"):** עובד מההתחלה ב-1-bit, כי כתיבה ב-4-bit נכשלת בלוחות v3.2 ועלולה לפגום בקבצים.
++- **פינים בלוח 4.3":** כל עשרת הפינים (28-33, 49-52) פנויים לאפליקציות; ה-gamepad וה-paddle על ה-GPIO כבויים.
++- **בלוח 4.3" אין מצלמה מובנית:** האריח Camera עובד עם מצלמת USB בלבד, ואפליקציית Camera של החנות מוסרת מהכרטיס פעם אחת.
 +- **עדכון אונליין של הלאנצ'ר כבוי:** הגרסה של המורה הייתה מחליפה את הגרסה הזאת. החנות (אפליקציות) ועדכון שבב ה-Wi-Fi עובדים כרגיל.
 +
 +## בנייה וצריבה (Windows)
@@ -283,6 +285,212 @@ index 9d4f823..963ed7c 100644
 @@ -1 +1 @@
 -1.2.9
 +1.2.10
+diff --git a/boards/guition_p4_43/board/board.c b/boards/guition_p4_43/board/board.c
+index 8ac16cc..e2a4b44 100644
+--- a/boards/guition_p4_43/board/board.c
++++ b/boards/guition_p4_43/board/board.c
+@@ -87,7 +87,13 @@ esp_err_t bsp_sdcard_mount(const char *mount_point)
+     for (int attempt = 1; attempt <= 3; attempt++) {
+         sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+         host.slot = SDMMC_HOST_SLOT_0;
+-        host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
++        host.max_freq_khz = attempt == 1 ? SDMMC_FREQ_HIGHSPEED : SDMMC_FREQ_DEFAULT;
++#ifdef BOARD_CHIP_V3
++        /* ZAHER edition: 1 data line at 20 MHz from the start, as on the 7": on v3.2 chips 4-bit writes fail
++         * with CRC errors (components/fatfs/README_LAUNCHER.md) and can leave a damaged file or folder. */
++        host.max_freq_khz = SDMMC_FREQ_DEFAULT;
++        host.flags = (host.flags & ~(SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT)) | SDMMC_HOST_FLAG_1BIT;
++#endif
+         host.pwr_ctrl_handle = pwr;
+ 
+         sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+@@ -155,9 +161,10 @@ esp_err_t bsp_sdcard_unmount(void)
+     return err;
+ }
+ 
+-/* Pins for apps (IRQ interface): the 2x13 header JP1 (Guition's pinout picture; no schematic found).
++/* Pins for apps (IRQ interface): the 2x13 header JP1 (Guition schematic JC4880P443 V1.0).
+  * 34/35 are on it too but are strapping pins (35 = BOOT): left out. With the launcher's GPIO gamepad
+- * add-on fitted, its pins (board_pins.h BOARD_PAD_*, BOARD_PADDLE_ADC) are its, which leaves 31. */
++ * add-on fitted, its pins (board_pins.h BOARD_PAD_*, BOARD_PADDLE_ADC) are its, which leaves 31.
++ * ZAHER edition: no add-on (board_buttons.c), so all ten are free. */
+ uint64_t bsp_app_gpio_mask(void)
+ {
+     uint64_t m = BIT64(28) | BIT64(29) | BIT64(30) | BIT64(31) | BIT64(32) | BIT64(33) | BIT64(49) | BIT64(50) | BIT64(51) | BIT64(52);
+diff --git a/boards/guition_p4_43/board/board_audio.c b/boards/guition_p4_43/board/board_audio.c
+index 2fbd262..02ab74a 100644
+--- a/boards/guition_p4_43/board/board_audio.c
++++ b/boards/guition_p4_43/board/board_audio.c
+@@ -1,6 +1,7 @@
+ /*
+  * ES8311 codec + I2S0, configured once at BOARD_AUDIO_RATE (16-bit stereo) and
+- * never reconfigured. Output only for now; the PA is switched by esp_codec_dev.
++ * never reconfigured; the PA is switched by esp_codec_dev. The ES8311's ADC (the board's microphone) comes in on
++ * GPIO 48; its RX channel exists only between bsp_audio_in_start and _stop (as on the 7").
+  */
+ #include "board_internal.h"
+ #include "board_pins.h"
+@@ -16,7 +17,9 @@ static const char *TAG = "audio";
+ 
+ #define MCLK_MULTIPLE 256
+ 
+-static i2s_chan_handle_t s_tx;
++static i2s_chan_handle_t s_tx, s_rx;
++static bool s_rx_on;
++static const audio_codec_if_t *s_codec_if;
+ static esp_codec_dev_handle_t s_codec;
+ 
+ esp_err_t bsp_audio_init(void)
+@@ -64,7 +67,7 @@ esp_err_t bsp_audio_init(void)
+     es8311_codec_cfg_t es_cfg = {
+         .ctrl_if = ctrl_if,
+         .gpio_if = gpio_if,
+-        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
++        .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
+         .pa_pin = BOARD_AUDIO_PA,
+         .use_mclk = true,
+         .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
+@@ -77,6 +80,7 @@ esp_err_t bsp_audio_init(void)
+         .data_if = data_if,
+     };
+     s_codec = codec_if ? esp_codec_dev_new(&dev_cfg) : NULL;
++    s_codec_if = codec_if;
+     esp_codec_dev_sample_info_t fs = {
+         .bits_per_sample = 16,
+         .channel = 2,
+@@ -89,7 +93,8 @@ esp_err_t bsp_audio_init(void)
+     }
+     esp_codec_dev_set_out_vol(s_codec, 60);
+ 
+-    board_set_cap(BSP_CAP_AUDIO);
++    bsp_audio_in_gain(BOARD_MIC_GAIN_DB);
++    board_set_cap(BSP_CAP_AUDIO | BSP_CAP_MIC);
+     ESP_LOGI(TAG, "ES8311 ready, %d Hz 16-bit stereo", BOARD_AUDIO_RATE);
+     return ESP_OK;
+ }
+@@ -114,3 +119,80 @@ void bsp_audio_volume(int percent)
+     if (percent > 100) percent = 100;
+     esp_codec_dev_set_out_vol(s_codec, percent);
+ }
++
++/* ── Microphone ── */
++static int16_t s_in_buf[2 * 256];       /* stereo frames read from the I2S, the left slot kept */
++
++esp_err_t bsp_audio_in_start(void)
++{
++    if (!s_codec) return ESP_ERR_INVALID_STATE;
++    if (s_rx_on) return ESP_OK;
++    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);   /* IDF makes it the slave */
++    chan_cfg.dma_desc_num = 4;
++    chan_cfg.dma_frame_num = 480;       /* 40 ms at 48 kHz, 7.5 KB */
++    esp_err_t err = i2s_new_channel(&chan_cfg, NULL, &s_rx);
++    if (err != ESP_OK) return err;
++    i2s_std_config_t std_cfg = {
++        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(BOARD_AUDIO_RATE),
++        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
++        .gpio_cfg = {
++            .mclk = I2S_GPIO_UNUSED,    /* TX drives MCLK, BCLK and WS */
++            .bclk = BOARD_I2S_BCLK,
++            .ws   = BOARD_I2S_WS,
++            .dout = I2S_GPIO_UNUSED,
++            .din  = BOARD_I2S_DIN,
++        },
++    };
++    std_cfg.clk_cfg.mclk_multiple = MCLK_MULTIPLE;
++    err = i2s_channel_init_std_mode(s_rx, &std_cfg);
++    if (err == ESP_OK) err = i2s_channel_enable(s_rx);
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "microphone channel: %s", esp_err_to_name(err));
++        i2s_del_channel(s_rx);
++        s_rx = NULL;
++        return err;
++    }
++    s_rx_on = true;
++    return ESP_OK;
++}
++
++void bsp_audio_in_stop(void)
++{
++    if (s_rx_on) {
++        s_rx_on = false;
++        i2s_channel_disable(s_rx);
++        i2s_del_channel(s_rx);
++        s_rx = NULL;
++    }
++    /* MICR gain is temporary; restore the board's normal camera-input level. */
++    bsp_audio_in_gain(BOARD_MIC_GAIN_DB);
++}
++
++int bsp_audio_in_rate(void)
++{
++    return s_codec ? BOARD_AUDIO_RATE : 0;
++}
++
++size_t bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
++{
++    if (!s_rx_on) return 0;
++    size_t done = 0;
++    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
++    while (done < frames) {
++        size_t n = frames - done, got = 0;
++        if (n > 256) n = 256;
++        TickType_t now = xTaskGetTickCount();
++        TickType_t wait = (int32_t)(end - now) > 0 ? end - now : 0;
++        if (i2s_channel_read(s_rx, s_in_buf, n * 4, &got, wait) != ESP_OK && got == 0) break;
++        got /= 4;
++        for (size_t i = 0; i < got; i++) mono[done + i] = s_in_buf[2 * i];
++        done += got;
++        if (got < n && wait == 0) break;
++    }
++    return done;
++}
++
++void bsp_audio_in_gain(int db)
++{
++    if (s_codec_if && s_codec_if->set_mic_gain) s_codec_if->set_mic_gain(s_codec_if, (float)db);
++}
+diff --git a/boards/guition_p4_43/board/board_buttons.c b/boards/guition_p4_43/board/board_buttons.c
+index 544dfbe..5072aa4 100644
+--- a/boards/guition_p4_43/board/board_buttons.c
++++ b/boards/guition_p4_43/board/board_buttons.c
+@@ -29,6 +29,10 @@ static const char *TAG = "bsp_buttons";
+ #define PADDLE_RAW_MIN  5
+ #define PADDLE_RAW_MAX  3340
+ 
++/* ZAHER edition: the gamepad and paddle add-ons are off. The paddle can't be detected, so it always claimed the
++ * header (apps got GPIO 31 only), and a LED on GPIO 29 could look like a gamepad. 1 = as in the original. */
++#define BOARD_GPIO_PADS 0
++
+ static const struct { int gpio; uint32_t bit; } s_digital[] = {
+     { BOARD_PAD_L1,     BSP_BTN_L1 },
+     { BOARD_PAD_R1,     BSP_BTN_R1 },
+@@ -81,12 +85,12 @@ esp_err_t bsp_buttons_init(void)
+     }
+ 
+     /* The paddle has no presence signal; it reads as a pot on GPIO 51 */
+-    s_paddle = adc_channel(BOARD_PADDLE_ADC, &s_ch_paddle);
++    if (BOARD_GPIO_PADS) s_paddle = adc_channel(BOARD_PADDLE_ADC, &s_ch_paddle);
+     if (s_paddle) board_set_cap(BSP_CAP_PADDLE);
+     s_battery = adc_channel(BOARD_BATTERY_ADC, &s_ch_battery);
+     if (s_battery) board_set_cap(BSP_CAP_BATTERY);
+ 
+-    if (!pad_detect()) {
++    if (!BOARD_GPIO_PADS || !pad_detect()) {
+         ESP_LOGI(TAG, "GPIO gamepad not connected (GPIO %d high with pull-up)", BOARD_PAD_DETECT);
+         return s_paddle ? ESP_OK : ESP_ERR_NOT_FOUND;
+     }
+diff --git a/boards/guition_p4_43/board/board_pins.h b/boards/guition_p4_43/board/board_pins.h
+index 7bdde86..536d79c 100644
+--- a/boards/guition_p4_43/board/board_pins.h
++++ b/boards/guition_p4_43/board/board_pins.h
+@@ -18,6 +18,7 @@
+ #define BOARD_I2S_DOUT      9
+ #define BOARD_I2S_DIN       48
+ #define BOARD_AUDIO_PA      11
++#define BOARD_MIC_GAIN_DB   30
+ 
+ #define BOARD_BATTERY_ADC   53
+ 
 diff --git a/boards/guition_p4_7/board/board.c b/boards/guition_p4_7/board/board.c
 index 4038120..8e3acef 100644
 --- a/boards/guition_p4_7/board/board.c
@@ -2910,7 +3118,7 @@ index 87ecc07..6d55c59 100644
  			fs->winsect = sect;
  		}
 diff --git a/components/lx_common/include/lx_common.h b/components/lx_common/include/lx_common.h
-index 7568dc7..dd8552a 100644
+index 7568dc7..fca6a94 100644
 --- a/components/lx_common/include/lx_common.h
 +++ b/components/lx_common/include/lx_common.h
 @@ -6,8 +6,11 @@
@@ -2918,7 +3126,7 @@ index 7568dc7..dd8552a 100644
  #include "sdkconfig.h"
  
 -#define LX_LAUNCHER_VERSION  "0.52.1"
-+#define LX_LAUNCHER_VERSION  "0.52.104"
++#define LX_LAUNCHER_VERSION  "0.52.110"
  #define LX_ABI_STRING        "2.0-preview"
 +/* ZAHER edition: a personal build. The original release's online update would replace it, so it is
 + * never offered (Settings -> Update still takes /sd/update/launcher.bin and the Wi-Fi chip's firmware) */
@@ -3108,10 +3316,18 @@ index ad3889b..d4594e0 100644
 -                                 esp_http_client esp-tls mbedtls json lx_usbdisk lx_common)
 +                                 esp_http_client esp-tls mbedtls json lx_usbdisk lx_common fatfs)
 diff --git a/components/lx_update/include/lx_appstore.h b/components/lx_update/include/lx_appstore.h
-index 754bf33..faa6b42 100644
+index 754bf33..8781e10 100644
 --- a/components/lx_update/include/lx_appstore.h
 +++ b/components/lx_update/include/lx_appstore.h
-@@ -92,6 +92,7 @@ int lx_appstore_percent(void);
+@@ -30,6 +30,7 @@ typedef struct {
+     char author[32];            /* community apps */
+     char description[124];      /* one line for the Store */
+     char category[16];          /* emulators, games, tools, productivity; "" = not given */
++    bool zaher;                 /* ZAHER edition: from the owner's private list (lx_zaher.h); url and icon are "zhr:<file>" */
+     char needs[32];             /* codec modules it uses, "h264,..." ("" = none): installed with it */
+ } lx_appstore_app_t;
+ 
+@@ -92,6 +93,7 @@ int lx_appstore_percent(void);
   * data files and icons are still coming). Then lx_appstore_app() may be copied. */
  bool lx_appstore_listed(void);
  const char *lx_appstore_error(void);
@@ -3121,10 +3337,10 @@ index 754bf33..faa6b42 100644
  long lx_appstore_codec_bytes(const lx_appstore_app_t *a);
 diff --git a/components/lx_update/include/lx_zaher.h b/components/lx_update/include/lx_zaher.h
 new file mode 100644
-index 0000000..ed21eab
+index 0000000..2220942
 --- /dev/null
 +++ b/components/lx_update/include/lx_zaher.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,42 @@
 +/*
 + * ZAHER edition: private updates (docs/ZAHER_UPDATES.md).
 + *
@@ -3134,6 +3350,8 @@ index 0000000..ed21eab
 + */
 +#pragma once
 +#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
 +
 +#define LX_ZAHER_DIR     "/sd/ZAHER"
 +#define LX_ZAHER_KEY     LX_ZAHER_DIR "/zaher.key"
@@ -3155,14 +3373,32 @@ index 0000000..ed21eab
 +void lx_zaher_reset(void);
 +const char *lx_zaher_text(void);
 +bool lx_zaher_has_key(void);
++/* For the Store (lx_appstore.c), from its own task; they wait for a running sync. The owner's list, decrypted
++ * (JSON, heap_caps_free it): NULL without a key, with the switch closed or offline. */
++char *lx_zaher_catalogue(void);
++/* A file of the list ("files/x.zhr"), decrypted: *data .. *len inside the returned block (heap_caps_free that).
++ * NULL: why says why */
++uint8_t *lx_zaher_blob(const char *src, size_t max, uint8_t **data, size_t *len, char *why, size_t why_len);
++/* The Store put the file with this SHA-256 at path: a sync doesn't fetch it again */
++void lx_zaher_installed(const char *path, const char *sha);
++
 +bool lx_zaher_launcher_ready(void);     /* this sync put a newer launcher in /sd/update/launcher.bin */
 diff --git a/components/lx_update/lx_appstore.c b/components/lx_update/lx_appstore.c
-index 3e0800e..c4cc190 100644
+index 3e0800e..92e0f2c 100644
 --- a/components/lx_update/lx_appstore.c
 +++ b/components/lx_update/lx_appstore.c
-@@ -33,7 +33,11 @@
+@@ -26,14 +26,20 @@
+  * are kept in /launcher/store/<id>.png on the preferred storage volume for the Store's list.
+  * data (0.50+) are free game data packs (Doom and Quake shareware, Tyrian 2.1, gngeo's data file): zips
+  * unpacked into a folder of the volume (roms/doom); a file already there is never replaced.
++ * ZAHER edition: the apps of the owner's private list (lx_zaher.h) come last, category "zaher".
+  */
+ #include "lx_appstore.h"
+ #include "bsp.h"
+ #include "esp_attr.h"     /* EXT_RAM_BSS_ATTR */
  #include "lx_http.h"
  #include "lx_usbdisk.h"
++#include "lx_zaher.h"
  #include "lx_zip.h"
 +#include "lx_common.h"
 +#include "ff.h"
@@ -3172,7 +3408,17 @@ index 3e0800e..c4cc190 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -63,7 +67,7 @@ static const char *TAG = "lx_appstore";
+@@ -52,7 +58,8 @@ static const char *TAG = "lx_appstore";
+ #define URL_OVERRIDE  "/sd/update/apps_url.txt"
+ #define CATALOGUE_MAX (256 * 1024)     /* apps.json, read into PSRAM: 56 KB with 79 apps */
+ #define CHUNK         8192
+-#define MAX_FOLDERS   8
++#define MAX_FOLDERS   10
++#define ZHR           "zhr:"           /* ZAHER edition: a file of the private list, not a URL */
+ #define GAMEPADS_FILE "/sd/config/gamepads.txt"
+ #define PADS_DIR      "/sd/config/pads"
+ #define NEOGEO_DIR    "/sd/roms/neogeo"
+@@ -63,7 +70,7 @@ static const char *TAG = "lx_appstore";
  static volatile lx_appstore_state_t s_state;
  static volatile int s_percent;
  static volatile bool s_listed;          /* this fetch has parsed the catalogue */
@@ -3181,7 +3427,122 @@ index 3e0800e..c4cc190 100644
  static lx_appstore_app_t *s_apps;
  static int s_count;
  static EXT_RAM_BSS_ATTR struct { char name[24]; char icon[192]; } s_folders[MAX_FOLDERS];
-@@ -565,14 +569,27 @@ static void make_dirs(const char *path)
+@@ -157,6 +164,15 @@ static void copy_str(char *dst, size_t len, cJSON *o, const char *key)
+ 
+ static bool download(const char *url, const char *path, const char *sha, long size, bool progress);
+ 
++static bool data_sha_ok(const uint8_t *data, size_t len, const char *sha)
++{
++    uint8_t h[32];
++    char hex[65];
++    mbedtls_sha256(data, len, h, 0);
++    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", h[i]);
++    return !strcasecmp(hex, sha);
++}
++
+ static void stream_task(void *arg)
+ {
+     (void)arg;
+@@ -166,6 +182,24 @@ static void stream_task(void *arg)
+         vTaskDelete(NULL);
+         return;
+     }
++    if (!strncmp(e->url, ZHR, 4)) {
++        size_t len = 0;
++        uint8_t *data, *b = lx_zaher_blob(e->url + 4, (size_t)e->size, &data, &len, s_why, sizeof(s_why));
++        void *img = b && len == (size_t)e->size && data_sha_ok(data, len, e->sha256) ?
++                    heap_caps_aligned_alloc(64, len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
++        if (img) memcpy(img, data, len);
++        heap_caps_free(b);
++        if (!img) {
++            fail("The app could not be loaded. Try again.");
++        } else {
++            s_stream.image = img;
++            s_stream.image_len = len;
++            s_percent = 100;
++            s_state = LX_APPSTORE_DONE;
++        }
++        vTaskDelete(NULL);
++        return;
++    }
+     void *image = heap_caps_aligned_alloc(64, (size_t)e->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+     uint8_t *chunk = heap_caps_aligned_alloc(64, CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+     esp_http_client_handle_t c = image && chunk ? lx_http_new(e->url) : NULL;
+@@ -247,7 +281,7 @@ void lx_appstore_stream(int i)
+     s_percent = 0;
+     s_state = LX_APPSTORE_BUSY;
+     s_error[0] = s_why[0] = 0;
+-    if (xTaskCreate(stream_task, "lx_appstream", 8192, NULL, 3, NULL) != pdPASS)
++    if (xTaskCreate(stream_task, "lx_appstream", 10240, NULL, 3, NULL) != pdPASS)
+         fail("Could not start the PSRAM download.");
+ }
+ 
+@@ -401,6 +435,8 @@ static bool parse_app(cJSON *a, bool community)
+     copy_str(e->sha256, sizeof(e->sha256), a, "sha256");
+     copy_str(e->description, sizeof(e->description), a, "description");
+     copy_str(e->category, sizeof(e->category), a, "category");
++    if (!strcasecmp(e->category, "zaher")) e->category[0] = 0;  /* only zaher_apps() says that */
++    if (!strncmp(e->id, "zaher.", 6) && strncmp(e->url, ZHR, 4)) return false;
+     cJSON *need;
+     cJSON_ArrayForEach(need, cJSON_GetObjectItem(a, "needs")) {
+         if (!cJSON_IsString(need) || !codec_name_ok(need->valuestring) ||
+@@ -425,6 +461,45 @@ static bool parse_app(cJSON *a, bool community)
+     return true;
+ }
+ 
++/* ZAHER edition: the private list's apps, after everybody else's */
++static int zaher_apps(void)
++{
++    char *text = lx_zaher_catalogue();
++    if (!text) return 0;
++    cJSON *j = cJSON_Parse(text), *a;
++    heap_caps_free(text);
++    int from = s_count;
++    cJSON_ArrayForEach(a, cJSON_GetObjectItem(j, "apps")) {
++        cJSON *ic = cJSON_GetObjectItem(a, "icon"), *b = cJSON_CreateObject(), *v;
++        static const char *const k_same[] = { "id", "name", "version", "dir", "file", "sha256", "size", "description" };
++        for (size_t i = 0; i < sizeof(k_same) / sizeof(k_same[0]); i++)
++            if ((v = cJSON_GetObjectItem(a, k_same[i]))) cJSON_AddItemToObject(b, k_same[i], cJSON_Duplicate(v, true));
++        char src[128], url[140];
++        copy_str(src, sizeof(src), a, "src");
++        snprintf(url, sizeof(url), ZHR "%s", src);
++        if (src[0]) cJSON_AddStringToObject(b, "url", url);
++        copy_str(src, sizeof(src), ic, "src");
++        snprintf(url, sizeof(url), ZHR "%s", src);
++        if (src[0]) cJSON_AddStringToObject(b, "icon", url);
++        cJSON_AddStringToObject(b, "folder", LX_ZAHER_FOLDER);
++        if (parse_app(b, false)) {
++            s_apps[s_count - 1].zaher = true;
++            snprintf(s_apps[s_count - 1].category, sizeof(s_apps[0].category), "zaher");
++        }
++        cJSON_Delete(b);
++    }
++    cJSON *fi = cJSON_GetObjectItem(j, "folder_icon");
++    if (fi && s_nfolders < MAX_FOLDERS) {
++        char src[128];
++        copy_str(src, sizeof(src), fi, "src");
++        snprintf(s_folders[s_nfolders].name, sizeof(s_folders[0].name), "%s", LX_ZAHER_FOLDER);
++        snprintf(s_folders[s_nfolders].icon, sizeof(s_folders[0].icon), ZHR "%s", src);
++        if (src[0]) s_nfolders++;
++    }
++    cJSON_Delete(j);
++    return s_count - from;
++}
++
+ /* A path relative to the volume: no "..", no leading or doubled '/', no '\\' or ':' */
+ static bool rel_path_ok(const char *p)
+ {
+@@ -527,7 +602,8 @@ static void fetch_task(void *arg)
+             s_nfolders++;
+         }
+         parse_data(cJSON_GetObjectItem(j, "data"));
+-        ESP_LOGI(TAG, "catalogue: %d apps, %d community, %d data packs", own, s_count - own, s_ndata);
++        int zaher = zaher_apps();
++        ESP_LOGI(TAG, "catalogue: %d apps, %d community, %d data packs, %d ZAHER", own, s_count - own - zaher, s_ndata, zaher);
+         s_listed = true;                /* the list can be shown: data files and icons follow */
+         data_files_sync(j);
+         cJSON_Delete(j);                /* not needed for the icons: free it before their downloads */
+@@ -565,14 +641,27 @@ static void make_dirs(const char *path)
      }
  }
  
@@ -3210,7 +3571,7 @@ index 3e0800e..c4cc190 100644
      esp_http_client_handle_t c = lx_http_new(url);
      mbedtls_sha256_context ctx;
      mbedtls_sha256_init(&ctx);
-@@ -591,7 +608,8 @@ static bool download(const char *url, const char *path, const char *sha, long si
+@@ -591,7 +680,8 @@ static bool download(const char *url, const char *path, const char *sha, long si
          mbedtls_sha256_update(&ctx, buf, n);
          if (fwrite(buf, 1, n, f) != (size_t)n) {
              ok = false;
@@ -3220,7 +3581,7 @@ index 3e0800e..c4cc190 100644
          }
          got += n;
          if (progress && size) s_percent = (int)((long long)got * s_pct_span / size);
-@@ -599,7 +617,11 @@ static bool download(const char *url, const char *path, const char *sha, long si
+@@ -599,7 +689,11 @@ static bool download(const char *url, const char *path, const char *sha, long si
      uint8_t hash[32];
      mbedtls_sha256_finish(&ctx, hash);
      mbedtls_sha256_free(&ctx);
@@ -3233,7 +3594,7 @@ index 3e0800e..c4cc190 100644
      free(buf);
      if (c) {
          esp_http_client_close(c);
-@@ -619,9 +641,25 @@ static bool download(const char *url, const char *path, const char *sha, long si
+@@ -619,9 +713,61 @@ static bool download(const char *url, const char *path, const char *sha, long si
          return false;
      }
      remove(path);                       /* FAT rename doesn't replace */
@@ -3244,9 +3605,45 @@ index 3e0800e..c4cc190 100644
 +    return false;
  }
  
++/* ZAHER edition: a file of the private list, decrypted and checked in memory, then through path.tmp as above */
++static bool download_zhr(const char *src, const char *path, const char *sha, long size, bool progress)
++{
++    size_t len = 0;
++    uint8_t *data, *b = lx_zaher_blob(src, size > 0 ? (size_t)size : 1024 * 1024, &data, &len, s_why, sizeof(s_why));
++    if (!b) return false;
++    if (progress) s_percent = s_pct_span * 9 / 10;
++    if ((size > 0 && len != (size_t)size) || (sha && !data_sha_ok(data, len, sha))) {
++        snprintf(s_why, sizeof(s_why), "damaged (SHA-256)");
++        heap_caps_free(b);
++        return false;
++    }
++    char tmp[168];
++    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++    make_dirs(path);
++    errno = 0;
++    FILE *f = fopen(tmp, "wb");
++    bool ok = f != NULL;
++    for (size_t d = 0; ok && d < len; d += CHUNK) {
++        size_t n = len - d < CHUNK ? len - d : CHUNK;
++        ok = fwrite(data + d, 1, n, f) == n;
++    }
++    if (f && fclose(f) != 0) ok = false;
++    if (ok) {
++        remove(path);
++        ok = rename(tmp, path) == 0;
++    }
++    if (!ok) {
++        snprintf(s_why, sizeof(s_why), "card: write failed, %.30s", file_error());
++        remove(tmp);
++    }
++    heap_caps_free(b);
++    return ok;
++}
++
 +/* What the user waits for (progress) is tried three times: a weak Wi-Fi signal drops some */
 +static bool download(const char *url, const char *path, const char *sha, long size, bool progress)
 +{
++    if (!strncmp(url, ZHR, 4)) return download_zhr(url + 4, path, sha, size, progress);     /* tries again by itself */
 +    for (int tries = 1; ; tries++) {
 +        if (download_once(url, path, sha, size, progress)) return true;
 +        if (!progress || tries == 3) return false;
@@ -3260,7 +3657,15 @@ index 3e0800e..c4cc190 100644
  static const char *folder_icon_url(const char *folder)
  {
      for (int i = 0; i < s_nfolders; i++)
-@@ -755,6 +793,7 @@ void lx_appstore_install(int i, const char *papp_path, const char *icon_path, co
+@@ -640,6 +786,7 @@ static void install_task(void *arg)
+         vTaskDelete(NULL);
+         return;
+     }
++    if (e->zaher) lx_zaher_installed(s_job.papp, e->sha256);
+     if (e->icon[0] && s_job.icon[0]) download(e->icon, s_job.icon, NULL, 0, false);   /* optional */
+     struct stat st;
+     const char *fi = folder_icon_url(e->folder);
+@@ -755,6 +902,7 @@ void lx_appstore_install(int i, const char *papp_path, const char *icon_path, co
      snprintf(s_job.papp, sizeof(s_job.papp), "%s", papp_path);
      snprintf(s_job.icon, sizeof(s_job.icon), "%s", icon_path ? icon_path : "");
      snprintf(s_job.folder_icon, sizeof(s_job.folder_icon), "%s", folder_icon_path ? folder_icon_path : "");
@@ -3295,16 +3700,19 @@ index 0c14b47..628533f 100644
      cJSON_Delete(j);
 diff --git a/components/lx_update/lx_zaher.c b/components/lx_update/lx_zaher.c
 new file mode 100644
-index 0000000..bd539d5
+index 0000000..13d6cd9
 --- /dev/null
 +++ b/components/lx_update/lx_zaher.c
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,424 @@
 +/*
 + * ZAHER edition: private updates, see lx_zaher.h and docs/ZAHER_UPDATES.md.
 + *
 + * Every file is read whole into PSRAM, decrypted and checked there, and only then written (beside the old one,
 + * which it replaces when complete). /sd/ZAHER/state.txt has "sha256 path" of each file installed: a file whose
 + * line is current but which is gone was deleted by the user and is not brought back.
++ *
++ * Apps are offered in the Store (category "ZAHER Apps"), which installs them. A sync only updates the ones on the
++ * card and says once when the list has a new one ("store/<id>" lines in state.txt).
 + */
 +#include "lx_zaher.h"
 +#include "lx_zaher_core.h"
@@ -3319,6 +3727,7 @@ index 0000000..bd539d5
 +#include "esp_heap_caps.h"
 +#include "esp_log.h"
 +#include "freertos/FreeRTOS.h"
++#include "freertos/semphr.h"
 +#include "freertos/task.h"
 +#include "lx_common.h"
 +#include "lx_http.h"
@@ -3337,6 +3746,21 @@ index 0000000..bd539d5
 +static char s_text[200], s_why[64];
 +static zhr_key_t s_key;
 +static char *s_installed;               /* state.txt's text, STATE_MAX in PSRAM */
++static SemaphoreHandle_t s_lock;        /* s_key, s_why, s_installed: a sync, or one of the Store's calls */
++
++static bool lock(int seconds)
++{
++    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
++    if (!s_lock) {
++        SemaphoreHandle_t m = xSemaphoreCreateMutex();
++        portENTER_CRITICAL(&mux);
++        if (!s_lock) { s_lock = m; m = NULL; }
++        portEXIT_CRITICAL(&mux);
++        if (m) vSemaphoreDelete(m);
++    }
++    return s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(seconds * 1000)) == pdTRUE;
++}
++static void unlock(void) { xSemaphoreGive(s_lock); }
 +
 +lx_zaher_state_t lx_zaher_state(void) { return s_state; }
 +void lx_zaher_reset(void)             { if (s_state != LX_ZAHER_BUSY) s_state = LX_ZAHER_IDLE; }
@@ -3516,17 +3940,28 @@ index 0000000..bd539d5
 +
 +static void sync_all(cJSON *j)
 +{
-+    int apps = 0, files = 0, failed = 0;
-+    char path[192], last[48] = "", why[64] = "";
-+    mkdir("/sd/apps", 0775);
-+    mkdir("/sd/apps/" LX_ZAHER_FOLDER, 0775);
++    int apps = 0, files = 0, failed = 0, fresh = 0;
++    char path[192], last[48] = "", news[48] = "", why[64] = "";
++    struct stat ast;
 +    cJSON *e, *icon = cJSON_GetObjectItem(j, "folder_icon");
-+    if (icon) file_sync(icon, "/sd/apps/" LX_ZAHER_FOLDER "/icon.png");
++    if (icon && stat("/sd/apps/" LX_ZAHER_FOLDER, &ast) == 0) file_sync(icon, "/sd/apps/" LX_ZAHER_FOLDER "/icon.png");
 +    cJSON_ArrayForEach(e, cJSON_GetObjectItem(j, "apps")) {
 +        const char *dir = str(e, "dir"), *file = str(e, "file");
 +        size_t n = strlen(file);
 +        if (!zhr_name_ok(dir) || !zhr_name_ok(file) || n < 6 || strcasecmp(file + n - 5, ".papp")) continue;
++        char seen[64];
++        snprintf(seen, sizeof(seen), "store/%s", str(e, "id"));
 +        snprintf(path, sizeof(path), "/sd/apps/" LX_ZAHER_FOLDER "/%s/%s", dir, file);
++        bool known = *state_find(seen) || *state_find(path);
++        bool have = stat(path, &ast) == 0;
++        if (!*state_find(seen) && strlen(str(e, "sha256")) == 64) state_set(seen, str(e, "sha256"));
++        if (!have) {                                /* the Store has it, for whoever wants it */
++            if (!known) {
++                fresh++;
++                snprintf(news, sizeof(news), "%s", str(e, "name"));
++            }
++            continue;
++        }
 +        int r = file_sync(e, path);
 +        if (r < 0) {
 +            failed++;
@@ -3569,12 +4004,14 @@ index 0000000..bd539d5
 +    }
 +    int n = 0;
 +    s_text[0] = 0;
-+    if (apps == 1) n = snprintf(s_text, sizeof(s_text), "%s is in the ZAHER folder.", last);
-+    else if (apps) n = snprintf(s_text, sizeof(s_text), "%d apps are new or updated in the ZAHER folder.", apps);
++    if (apps == 1) n = snprintf(s_text, sizeof(s_text), "%s was updated.", last);
++    else if (apps) n = snprintf(s_text, sizeof(s_text), "%d ZAHER apps were updated.", apps);
++    if (fresh == 1) n += snprintf(s_text + n, sizeof(s_text) - n, "%sNew in the Store, ZAHER Apps: %s", n ? "\n" : "", news);
++    else if (fresh) n += snprintf(s_text + n, sizeof(s_text) - n, "%s%d new apps in the Store, ZAHER Apps.", n ? "\n" : "", fresh);
 +    if (files) n += snprintf(s_text + n, sizeof(s_text) - n, "%s%d new file%s in /ZAHER on the card.", n ? "\n" : "", files,
 +                             files == 1 ? "" : "s");
 +    if (failed) snprintf(s_text + n, sizeof(s_text) - n, "%s%d not downloaded: %s", n ? "\n" : "", failed, why);
-+    s_state = apps || files ? LX_ZAHER_UPDATED : failed ? LX_ZAHER_FAILED : LX_ZAHER_LATEST;
++    s_state = apps || files || fresh ? LX_ZAHER_UPDATED : failed ? LX_ZAHER_FAILED : LX_ZAHER_LATEST;
 +}
 +
 +static void fail(const char *what)
@@ -3589,6 +4026,12 @@ index 0000000..bd539d5
 +    uint8_t *b, *data;
 +    s_launcher = false;
 +    s_text[0] = 0;
++    if (!lock(120)) {
++        snprintf(s_why, sizeof(s_why), "busy");
++        fail("Could not read the ZAHER list");
++        vTaskDelete(NULL);
++        return;
++    }
 +    if (!key_read(&s_key)) {
 +        s_state = LX_ZAHER_NO_KEY;
 +    } else if (!(b = fetch("SWITCH.txt", 4096, &len))) {
@@ -3621,8 +4064,59 @@ index 0000000..bd539d5
 +        }
 +    }
 +    memset(&s_key, 0, sizeof(s_key));
++    unlock();
 +    ESP_LOGI(TAG, "done: %d %s", s_state, s_text);
 +    vTaskDelete(NULL);
++}
++
++char *lx_zaher_catalogue(void)
++{
++    char *json = NULL;
++    size_t len = 0;
++    uint8_t *b, *data;
++    if (!lx_zaher_has_key() || !lock(30)) return NULL;
++    if (key_read(&s_key) && (b = fetch("SWITCH.txt", 4096, &len))) {
++        bool open = zhr_switch_open((char *)b);
++        heap_caps_free(b);
++        if (open && (b = fetch_open("catalogue.zhr", CATALOGUE_MAX, &data, &len))) {
++            memmove(b, data, len + 1);
++            json = (char *)b;
++        }
++    }
++    memset(&s_key, 0, sizeof(s_key));
++    unlock();
++    return json;
++}
++
++uint8_t *lx_zaher_blob(const char *src, size_t max, uint8_t **data, size_t *len, char *why, size_t why_len)
++{
++    uint8_t *b = NULL;
++    if (!zhr_path_ok(src) || !lock(120)) {
++        snprintf(why, why_len, "busy, try again");
++        return NULL;
++    }
++    if (!key_read(&s_key)) snprintf(why, why_len, "no zaher.key on the card");
++    else if (!(b = fetch_open(src, max + ZHR_HEAD + ZHR_TAG, data, len))) snprintf(why, why_len, "%s", s_why);
++    memset(&s_key, 0, sizeof(s_key));
++    unlock();
++    return b;
++}
++
++void lx_zaher_installed(const char *path, const char *sha)
++{
++    if (!lock(120)) return;             /* only costs one more download */
++    s_installed = heap_caps_calloc(1, STATE_MAX, MALLOC_CAP_SPIRAM);
++    if (s_installed) {
++        FILE *f = fopen(STATE_FILE, "r");
++        if (f) {
++            fread(s_installed, 1, STATE_MAX - 1, f);
++            fclose(f);
++        }
++        state_set(path, sha);
++        heap_caps_free(s_installed);
++        s_installed = NULL;
++    }
++    unlock();
 +}
 +
 +void lx_zaher_sync(void)
@@ -3768,10 +4262,10 @@ index d42dc55..11ef6f1 100644
                           p_enum_driver->single_thread.parent_port_num,
 diff --git a/docs/ZAHER_UPDATES.md b/docs/ZAHER_UPDATES.md
 new file mode 100644
-index 0000000..5038f52
+index 0000000..c1dea41
 --- /dev/null
 +++ b/docs/ZAHER_UPDATES.md
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,17 @@
 +# ZAHER edition: private updates
 +
 +Boards whose SD card has `/ZAHER/zaher.key` get the owner's apps, files and launcher versions from a public GitHub
@@ -3779,7 +4273,8 @@ index 0000000..5038f52
 +
 +- `zaher/SWITCH.txt`: the owner's switch. First word `open` = updates on, anything else = off. Edited on github.com.
 +- `zaher/catalogue.zhr`: the encrypted list. `zaher/files/*.zhr`: the encrypted files, under random names.
-+- Apps go to `/sd/apps/ZAHER` (the ZAHER folder on the home screen), other files to `/sd/ZAHER`.
++- Apps are offered in the Store, category **ZAHER Apps** (0.52.109+), and go to `/sd/apps/ZAHER` when installed there.
++  A sync updates the installed ones and tells once about a new one. Other files go to `/sd/ZAHER` by themselves.
 +- A newer launcher goes to `/sd/update/launcher.bin` and is offered like one copied there by hand.
 +- When: 15 s after Wi-Fi is up, every 6 hours, and when the ZAHER folder is opened (at most once a minute).
 +- An app the user deleted is not brought back until it has a new version (`/sd/ZAHER/state.txt`).
@@ -3807,10 +4302,10 @@ index 2814a38..67eb6e3 100644
  # lv_mem_psram.c is LVGL's allocator (CONFIG_LV_USE_CUSTOM_MALLOC): only LVGL calls it, and LVGL's
 diff --git a/launcher/main/camera.c b/launcher/main/camera.c
 new file mode 100644
-index 0000000..a63b5e6
+index 0000000..947112d
 --- /dev/null
 +++ b/launcher/main/camera.c
-@@ -0,0 +1,824 @@
+@@ -0,0 +1,826 @@
 +/*
 + * ZAHER edition: camera viewer. A tile on the home screen beside the Store opens it.
 + *
@@ -4527,6 +5022,8 @@ index 0000000..a63b5e6
 +void camera_open(void)
 +{
 +    if (!s_scr) {
++        /* Zaher's Guition 4.3" has no built-in camera (nor does its image have the driver): USB only from the start */
++        if (!strncmp(bsp_info()->id, "guition_p4_43", 13)) s_has_builtin = 0;
 +        build();
 +        nvs_handle_t h;
 +        uint8_t v = 0;
@@ -4636,7 +5133,7 @@ index 0000000..a63b5e6
 +
 +#endif /* CAMERA_HOST_TEST */
 diff --git a/launcher/main/home.c b/launcher/main/home.c
-index dd4c9fc..b882d8b 100644
+index dd4c9fc..efd298c 100644
 --- a/launcher/main/home.c
 +++ b/launcher/main/home.c
 @@ -58,6 +58,7 @@
@@ -4657,15 +5154,87 @@ index dd4c9fc..b882d8b 100644
  
  /* Writes a built-in file unless the card has one (of the same size: keep_any = any size) */
  static void embedded_file(const char *path, const uint8_t *start, const uint8_t *end, bool keep_any)
-@@ -317,6 +321,7 @@ static void community_folder(void)
+@@ -308,6 +312,70 @@ static void embedded_file(const char *path, const uint8_t *start, const uint8_t
+     fclose(f);
+ }
+ 
++/* ZAHER edition, Guition 4.3" and 7": apps that came with the first SD files and that Zaher doesn't want are removed, once
++ * per list (APPS_OFF); one installed again from the Store later stays. Then what came with them: the
++ * emulators' data files and their game folders under /sd/roms, only the empty ones (his own games and saves stay). Camera (the Store's app, k_gone[0]) needs a built-in camera: it goes on the 4.3", which has none, and stays on the 7". */
++#define APPS_OFF 4
++
++/* The app's .papp and icon, and its directory if nothing else is in it. False: it could not be removed */
++static bool app_files_remove(const char *app)           /* "clock", "Games/doom" */
++{
++    const char *name = strrchr(app, '/');
++    char dir[96], f[160];
++    struct stat st;
++    snprintf(dir, sizeof(dir), APPS_DIR "/%s", app);
++    if (stat(dir, &st) != 0) return true;
++    snprintf(f, sizeof(f), "%s/%s.papp", dir, name ? name + 1 : app);
++    remove(f);
++    if (stat(f, &st) == 0) return false;
++    snprintf(f, sizeof(f), "%s/icon.png", dir);
++    remove(f);
++    rmdir(dir);                                         /* stays if anything else is in it */
++    return true;
++}
++
++static void apps_remove(void)
++{
++    static const char *const k_gone[] = {
++        "camera",
++        "speedtest", "muedit", "internet_archive", "Games/descent", "Games/descent2", "Games/duke3d",
++        "Emulators/gw", "Emulators/a78", "Emulators/ngp", "Emulators/arduboy", "Emulators/nes",
++        "Emulators/psx", "Emulators/azip", "Emulators/sms", "Emulators/gba", "Emulators/neogeo",
++        "Emulators/a26", "Emulators/gbc", "Emulators/col", "Emulators/pce", "Emulators/spectrum",
++        "Emulators/ws", "Emulators/gg", "Emulators/genesis", "Emulators/lynx", "Emulators/a800",
++        "Emulators/gb", "Emulators/c64", "Emulators/snes",
++    };
++    nvs_handle_t h;
++    uint8_t v = 0;
++    const bool b43 = !strncmp(bsp_info()->id, "guition_p4_43", 13);
++    if ((!b43 && strncmp(bsp_info()->id, "guition_p4_7", 12)) || nvs_open("launcher", NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_get_u8(h, "apps_off", &v);
++    bool all = true;
++    if (v < 2) {
++        for (size_t i = b43 ? 0 : 1; i < sizeof(k_gone) / sizeof(k_gone[0]); i++)
++            if (!app_files_remove(k_gone[i])) all = false;
++        remove(APPS_DIR "/Emulators/icon.png");
++        rmdir(APPS_DIR "/Emulators");                   /* stays if apps of his own are in it */
++    }
++    if (v < 4 && !app_files_remove("epub-reader")) all = false;
++    if (v < APPS_OFF && all) {
++        static const char *const k_roms[] = {
++            "a26", "a78", "a800", "arduboy", "azip", "c64", "col", "descent", "descent2", "duke3d", "gb", "gba", "gbc",
++            "gen", "gg", "gw", "lynx", "neogeo", "nes", "ngp", "pce", "psx", "sms", "snes", "spectrum", "ws",
++        };
++        remove("/sd/roms/neogeo/gamenames.txt");
++        remove("/sd/roms/neogeo/gngeo_data.zip");
++        for (size_t i = 0; i < sizeof(k_roms) / sizeof(k_roms[0]); i++) {
++            char dir[40];
++            snprintf(dir, sizeof(dir), "/sd/roms/%s", k_roms[i]);
++            rmdir(dir);                                 /* fails if anything is in it */
++        }
++        nvs_set_u8(h, "apps_off", APPS_OFF);
++        nvs_commit(h);
++    }
++    nvs_close(h);
++}
++
+ static void community_folder(void)
+ {
+     static bool done;
+@@ -317,6 +385,8 @@ static void community_folder(void)
      done = true;
      mkdir("/sd/launcher", 0775);
      embedded_file(STORE_ICON, store_png_start, store_png_end, false);
 +    embedded_file(CAMERA_ICON, camera_png_start, camera_png_end, false);
++    apps_remove();
      const char *dir = APPS_DIR "/" LX_APPSTORE_COMMUNITY;
      if (stat(dir, &st) != 0) return;
      embedded_file(APPS_DIR "/" LX_APPSTORE_COMMUNITY "/icon.png", folder_community_png_start,
-@@ -418,6 +423,9 @@ static lv_obj_t *make_icon(lv_obj_t *parent, const app_entry_t *e, int size)
+@@ -418,6 +488,9 @@ static lv_obj_t *make_icon(lv_obj_t *parent, const app_entry_t *e, int size)
  /* The Store's tile: first on the main page, not an app on the card */
  static app_entry_t s_store_tile = { .path = "store", .icon = "S:" STORE_ICON, .name = "Store", .id = "launcher.store" };
  static lv_obj_t *s_store_badge;         /* updates waiting, on the tile */
@@ -4675,7 +5244,7 @@ index dd4c9fc..b882d8b 100644
  static int s_badge_shown;
  
  /* ── Clicks ────────────────────────────────────────────────────────────── */
-@@ -435,6 +443,7 @@ static void on_tile_click(lv_event_t *ev)
+@@ -435,6 +508,7 @@ static void on_tile_click(lv_event_t *ev)
      if (s_long_press) s_long_press = false;
      else if (s_find_pick) autostart_pick(e->path);
      else if (e == &s_store_tile) store_open(NULL);
@@ -4683,7 +5252,7 @@ index dd4c9fc..b882d8b 100644
      else if (e->is_folder) folder_enter(e->name);
      else snprintf(s_launch, sizeof(s_launch), "%s", e->path);
  }
-@@ -527,12 +536,12 @@ static lv_obj_t *app_tile(lv_obj_t *parent, app_entry_t *e, bool menu)
+@@ -527,12 +601,12 @@ static lv_obj_t *app_tile(lv_obj_t *parent, app_entry_t *e, bool menu)
      lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
      focus_style(t, 18);
      lv_obj_set_style_bg_opa(t, LV_OPA_COVER, LV_STATE_FOCUSED);
@@ -4699,7 +5268,7 @@ index dd4c9fc..b882d8b 100644
      lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
      lv_obj_set_width(l, 112);
      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-@@ -551,12 +560,12 @@ static void build_grid(void)
+@@ -551,12 +625,12 @@ static void build_grid(void)
      lv_obj_clean(s_grid);
      s_store_badge = NULL;
      int shown = 0;
@@ -4715,7 +5284,7 @@ index dd4c9fc..b882d8b 100644
              s_store_badge = label(t, &lv_font_montserrat_16, C_TEXT, "");
              lv_obj_set_style_bg_opa(s_store_badge, LV_OPA_COVER, 0);
              lv_obj_set_style_bg_color(s_store_badge, C_RED, 0);
-@@ -570,7 +579,7 @@ static void build_grid(void)
+@@ -570,7 +644,7 @@ static void build_grid(void)
          }
      }
      if (!shown) {
@@ -4724,7 +5293,7 @@ index dd4c9fc..b882d8b 100644
                              "This folder is empty. To add an app, hold it or press X on the main page." :
                              "No apps on the SD card yet: open the Store to get some.");
          lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-@@ -618,9 +627,9 @@ static void home_focus_list(void)
+@@ -618,9 +692,9 @@ static void home_focus_list(void)
      for (int i = 0; i < s_nfocus; i++) still_there |= s_focusable[i] == keep;
      s_focused = NULL;
      lv_obj_t *first = s_nfocus ? s_focusable[0] : NULL;
@@ -4737,7 +5306,7 @@ index dd4c9fc..b882d8b 100644
      focus_set(still_there ? keep : first);
      if (!still_there) lv_obj_scroll_to_y(s_grid, 0, LV_ANIM_OFF);
  }
-@@ -653,16 +662,24 @@ static void build_home(void)
+@@ -653,16 +727,24 @@ static void build_home(void)
  {
      s_home = lv_obj_create(NULL);
      lv_obj_remove_flag(s_home, LV_OBJ_FLAG_SCROLLABLE);
@@ -4770,7 +5339,7 @@ index dd4c9fc..b882d8b 100644
      lv_obj_set_pos(sub, 22, 62);
  
      {                                                   /* the clock opens its setup (time zone: every board) */
-@@ -676,9 +693,9 @@ static void build_home(void)
+@@ -676,9 +758,9 @@ static void build_home(void)
          lv_obj_set_style_bg_opa(s_clk_area, LV_OPA_COVER, LV_STATE_PRESSED);
          lv_obj_add_event_cb(s_clk_area, on_clk_open, LV_EVENT_CLICKED, NULL);
      }
@@ -4782,7 +5351,7 @@ index dd4c9fc..b882d8b 100644
      lv_obj_set_pos(s_date, 356 + s_dx / 2, 62);
  
      lv_obj_t *sd = s_sd = panel(s_home, 506 + s_dx, 10, 214, 76, 14);
-@@ -711,7 +728,7 @@ static void build_home(void)
+@@ -711,7 +793,7 @@ static void build_home(void)
      s_gear_dot = red_dot(s_gear, 16);
  
      /* Applications */
@@ -4791,7 +5360,7 @@ index dd4c9fc..b882d8b 100644
      lv_obj_set_pos(s_title, 20, 100);
      lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);    /* a long folder name stops before Search */
      lv_obj_set_width(s_title, 270 + s_dx / 2);
-@@ -1563,8 +1580,7 @@ static void clk_focus(void)
+@@ -1563,8 +1645,7 @@ static void clk_focus(void)
  /* the note under the fields until something else is said there */
  static void clk_note_default(void)
  {
@@ -4801,7 +5370,7 @@ index dd4c9fc..b882d8b 100644
                                    "No clock chip on this board: Wi-Fi sets the time at every start.");
  }
  
-@@ -2118,7 +2134,7 @@ static void refresh_info(void)
+@@ -2118,7 +2199,7 @@ static void refresh_info(void)
      if (bsp_touch_describe(t, sizeof(t))) snprintf(touch, sizeof(touch), ",  touch %s", t);
      snprintf(buf, sizeof(buf),
               "Board         %s%s\n"
@@ -4810,7 +5379,7 @@ index dd4c9fc..b882d8b 100644
               "Memory        %u KB internal free,  %u KB PSRAM free\n"
               "SD card       %s,  %d apps%s%s\n"
               "Input         %s",
-@@ -2641,8 +2657,8 @@ static void build_find(void)
+@@ -2641,8 +2722,8 @@ static void build_find(void)
      int grid_h = rows * 134 + 8;
      s_find_scr = lv_obj_create(NULL);
      lv_obj_remove_flag(s_find_scr, LV_OBJ_FLAG_SCROLLABLE);
@@ -4821,7 +5390,7 @@ index dd4c9fc..b882d8b 100644
      lv_obj_set_style_bg_grad_dir(s_find_scr, LV_GRAD_DIR_VER, 0);
      s_find_back = wifi_button(s_find_scr, 16, 12, 56, LV_SYMBOL_LEFT, on_find_back);
      s_find_text = lv_textarea_create(s_find_scr);
-@@ -2663,7 +2679,7 @@ static void build_find(void)
+@@ -2663,7 +2744,7 @@ static void build_find(void)
      lv_obj_set_style_anim_duration(s_find_text, 500, LV_PART_CURSOR);
      lv_obj_add_event_cb(s_find_text, on_find_changed, LV_EVENT_VALUE_CHANGED, NULL);
      lv_obj_add_event_cb(s_find_text, on_find_text_pressed, LV_EVENT_PRESSED, NULL);
@@ -4830,7 +5399,7 @@ index dd4c9fc..b882d8b 100644
      lv_obj_set_pos(s_find_note, 644 + s_dx, 24);
      s_find_none = wifi_button(s_find_scr, 640 + s_dx, 8, 148, "None", on_find_none);   /* pick mode only */
      lv_obj_add_flag(s_find_none, LV_OBJ_FLAG_HIDDEN);
-@@ -2813,7 +2829,7 @@ static void folder_name_done(const char *text)
+@@ -2813,7 +2894,7 @@ static void folder_name_done(const char *text)
  
  static void tile_menu(const app_entry_t *e)
  {
@@ -4839,7 +5408,7 @@ index dd4c9fc..b882d8b 100644
      snprintf(s_target, sizeof(s_target), "%s", e->path);
      snprintf(s_target_name, sizeof(s_target_name), "%s", e->name);
      snprintf(s_target_id, sizeof(s_target_id), "%s", e->id);
-@@ -3239,6 +3255,65 @@ static void on_c6_download(lv_event_t *ev)
+@@ -3239,6 +3320,65 @@ static void on_c6_download(lv_event_t *ev)
      lx_update_online_download_c6();
  }
  
@@ -4905,7 +5474,7 @@ index dd4c9fc..b882d8b 100644
  /* A launcher update waiting online: a red dot on the Settings gear and on its
   * Update button. Checked quietly once Wi-Fi is up (after the Store's catalogue
   * fetch), then every 12 hours; never while an app runs. */
-@@ -3792,6 +3867,8 @@ static void poll_keys(void)
+@@ -3792,6 +3932,8 @@ static void poll_keys(void)
              clk_leave(false);
          } else if (back && lv_screen_active() == s_wifi_scr) {
              show_settings();
@@ -4914,7 +5483,7 @@ index dd4c9fc..b882d8b 100644
          } else if (back && store_back()) {
              /* a Store screen took it */
          } else if (back && lv_screen_active() == s_pw_scr) {
-@@ -4180,6 +4257,8 @@ static void home_task(void *arg)
+@@ -4180,6 +4322,8 @@ static void home_task(void *arg)
          }
          store_tick();
          setup_tick();
@@ -4957,10 +5526,21 @@ index f59946a..76ad664 100644
 +  # ZAHER edition: USB cameras (camera.c)
 +  espressif/usb_host_uvc: "2.4.0"
 diff --git a/launcher/main/setup.c b/launcher/main/setup.c
-index aa765c3..50e45a8 100644
+index aa765c3..62dfac6 100644
 --- a/launcher/main/setup.c
 +++ b/launcher/main/setup.c
-@@ -967,14 +967,14 @@ static void install_watch(void)
+@@ -199,6 +199,10 @@ static void make_folders(const char *vol)
+ {
+     int made = 0, failed = 0;
+     for (size_t i = 0; i < sizeof(k_folders) / sizeof(k_folders[0]); i++) {
++        /* ZAHER edition, Guition 4.3" and 7": no emulators, so only the two games' folders */
++        if ((!strncmp(bsp_info()->id, "guition_p4_43", 13) || !strncmp(bsp_info()->id, "guition_p4_7", 12)) &&
++            !strncmp(k_folders[i], "roms/", 5) &&
++            strcmp(k_folders[i], "roms/doom") && strcmp(k_folders[i], "roms/quake")) continue;
+         char p[48];
+         snprintf(p, sizeof(p), "%s/%s", vol, k_folders[i]);
+         if (mkdir(p, 0775) == 0) made++;
+@@ -967,14 +971,14 @@ static void install_watch(void)
          uint8_t key = q == STORE_Q_DOING ? (uint8_t)(10 + pct) : (uint8_t)q;
          if (key == s_inst_seen[i]) continue;
          s_inst_seen[i] = key;
@@ -4978,18 +5558,40 @@ index aa765c3..50e45a8 100644
          }
          lv_label_set_text(s_inst_label[i], buf);
 diff --git a/launcher/main/store.c b/launcher/main/store.c
-index 8a39d68..c8c7ced 100644
+index 8a39d68..10aad8f 100644
 --- a/launcher/main/store.c
 +++ b/launcher/main/store.c
-@@ -48,7 +48,7 @@ static const char *TAG = "store";
+@@ -48,24 +48,24 @@ static const char *TAG = "store";
  #define MAX_ITEMS    (LX_APPSTORE_MAX + LX_APPSTORE_DATA_MAX + 48)
  #define NKEYS        (LX_APPSTORE_MAX + LX_APPSTORE_DATA_MAX)
  #define DATA_KEY(d)  (LX_APPSTORE_MAX + (d))    /* queue key of data pack d; an app's is its catalogue index */
 -#define MAX_FAILS    3                          /* failures in a row: the rest of the queue is dropped */
 +#define MAX_FAILS    5                          /* failures in a row: the rest of the queue is dropped */
  
- enum { CAT_ALL, CAT_EMU, CAT_GAMES, CAT_TOOLS, CAT_PROD, CAT_EDU, CAT_DATA, CAT_COMMUNITY, CAT_INSTALLED, CAT_N };
+-enum { CAT_ALL, CAT_EMU, CAT_GAMES, CAT_TOOLS, CAT_PROD, CAT_EDU, CAT_DATA, CAT_COMMUNITY, CAT_INSTALLED, CAT_N };
++enum { CAT_ALL, CAT_ZAHER, CAT_EMU, CAT_GAMES, CAT_TOOLS, CAT_PROD, CAT_EDU, CAT_DATA, CAT_COMMUNITY, CAT_INSTALLED, CAT_N };
  #define CAT_LAST_KEY CAT_EDU        /* categories an app can name in the catalogue */
+ static const char *const k_cat_name[CAT_N] = {
+-    "All apps", "Emulators", "Games", "Tools", "Productivity", "Education", "Game data", "Community", "Installed",
++    "All apps", "ZAHER Apps", "Emulators", "Games", "Tools", "Productivity", "Education", "Game data", "Community", "Installed",
+ };
+ static const char *const k_cat_symbol[CAT_N] = {
+-    LV_SYMBOL_LIST, LV_SYMBOL_VIDEO, LV_SYMBOL_PLAY, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT, LV_SYMBOL_FILE,
++    LV_SYMBOL_LIST, LV_SYMBOL_HOME, LV_SYMBOL_VIDEO, LV_SYMBOL_PLAY, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT, LV_SYMBOL_FILE,
+     LV_SYMBOL_DRIVE, LV_SYMBOL_SHUFFLE, LV_SYMBOL_SD_CARD,
+ };
+-static const char *const k_cat_key[CAT_N] = { "", "emulators", "games", "tools", "productivity", "education" };
++static const char *const k_cat_key[CAT_N] = { "", "zaher", "emulators", "games", "tools", "productivity", "education" };
+ 
+ typedef struct {
+     int cat;                    /* catalogue index, -1 = only on the card (or a data pack) */
+     int data;                   /* data pack index, -1 = an app */
+     bool have;                  /* data pack: on the card or a USB drive */
+-    uint8_t category;           /* CAT_EMU .. CAT_LAST_KEY; CAT_ALL = none given */
++    uint8_t category;           /* CAT_ZAHER, CAT_EMU .. CAT_LAST_KEY; CAT_ALL = none given */
+     bool community;
+     char id[32];
+     char name[32];
 @@ -92,6 +92,7 @@ static int16_t s_queue[NKEYS];          /* keys: catalogue index or DATA_KEY();
  static int s_nqueue;
  static int s_doing = -1;                /* key being installed */
@@ -4998,7 +5600,17 @@ index 8a39d68..c8c7ced 100644
  static int s_fails;                     /* failures in a row */
  static char s_root_pref[16];            /* store_set_root(): volume for new installs, "" = SD first */
  static char s_status_text[128];
-@@ -375,7 +376,10 @@ static int item_key(const item_t *it)
+@@ -117,7 +118,8 @@ static void detail_show(void);
+ 
+ static uint8_t category_of(const char *key, const char *id)
+ {
+-    for (int c = CAT_EMU; c <= CAT_LAST_KEY; c++)
++    if (strncmp(id, "zaher.", 6) == 0) return CAT_ZAHER;        /* ZAHER edition: also the ones only on the card */
++    for (int c = CAT_ZAHER; c <= CAT_LAST_KEY; c++)
+         if (strcmp(key, k_cat_key[c]) == 0) return c;
+     if (strncmp(id, "emu.", 4) == 0) return CAT_EMU;            /* the project's id prefixes */
+     if (strncmp(id, "game.", 5) == 0) return CAT_GAMES;
+@@ -375,7 +377,10 @@ static int item_key(const item_t *it)
  
  static void queue_drop_all(void)
  {
@@ -5010,7 +5622,7 @@ index 8a39d68..c8c7ced 100644
      s_nqueue = 0;
  }
  
-@@ -391,6 +395,7 @@ static void install_next(void)
+@@ -391,6 +396,7 @@ static void install_next(void)
      if (!app_storage(&root)) {
          s_doing = -1;
          s_result[i] = STORE_Q_FAILED;
@@ -5018,7 +5630,26 @@ index 8a39d68..c8c7ced 100644
          queue_drop_all();
          snprintf(s_status_text, sizeof(s_status_text), "Mount an SD card or USB drive to install apps.");
          redraw();
-@@ -1411,6 +1416,12 @@ store_q_t store_queue_state(const char *id, int *percent)
+@@ -768,6 +774,8 @@ static void list_show(void)
+              "Connect to Wi-Fi (Settings, Wi-Fi) to see the apps online. Installed shows the apps on the card.");
+     else if (!s_nrows && (s_tab == CAT_PROD || s_tab == CAT_EDU))
+         note(s_list, "No apps here yet.\n\nMade one? Share it: see \"Sharing your app\" in the launcher's README on GitHub.");
++    else if (!s_nrows && s_tab == CAT_ZAHER)
++        note(s_list, "No ZAHER apps to show. They need the file ZAHER/zaher.key on the SD card, and the updates open.");
+     else if (!s_nrows && s_tab == CAT_DATA)
+         note(s_list, "No game data in the Store yet.");
+     else if (!s_nrows && s_tab == CAT_COMMUNITY)
+@@ -1282,7 +1290,8 @@ void store_build(void)
+ 
+     lv_obj_t *rail = ui_panel(s_scr, 16, 72, 176, 396 + dy, 14);
+     lv_obj_set_style_pad_all(rail, 6, 0);
+-    int step = dy >= 40 ? 50 : 42;      /* 9 rows fit the 480-high screen too */
++    int step = (384 + dy - 12) / CAT_N;     /* all rows fit, on the 480-high screen too */
++    if (step > 50) step = 50;
+     for (int c = 0; c < CAT_N; c++)     /* a small gap above Community and above Installed */
+         s_rail[c] = rail_button(rail, c * step + (c >= CAT_COMMUNITY) * 4 + (c >= CAT_INSTALLED) * 4,
+                                 step >= 46 ? 42 : step - 4, c);
+@@ -1411,6 +1420,12 @@ store_q_t store_queue_state(const char *id, int *percent)
      return (store_q_t)s_result[key];
  }
  
@@ -5031,7 +5662,7 @@ index 8a39d68..c8c7ced 100644
  void store_queue_cancel(void)
  {
      s_nqueue = 0;                       /* the one being written finishes */
-@@ -1607,6 +1618,7 @@ void store_tick(void)
+@@ -1607,6 +1622,7 @@ void store_tick(void)
          snprintf(s_status_text, sizeof(s_status_text), "%s %s installed", key_name(key), a ? a->version : "");
      } else {
          s_result[key] = STORE_Q_FAILED;
@@ -24103,17 +24734,18 @@ index 0000000..b3aeaf9
 +} finally { Pop-Location }
 diff --git a/tools/zaher_publish.py b/tools/zaher_publish.py
 new file mode 100644
-index 0000000..a4d7482
+index 0000000..4847292
 --- /dev/null
 +++ b/tools/zaher_publish.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,147 @@
 +#!/usr/bin/env python3
 +"""ZAHER edition: puts apps, files and launcher versions, encrypted, into a repository's zaher/ folder.
 +
 +    python tools/zaher_publish.py newkey zaher.key --repo owner/name       a new key file (once; keep it private)
 +    python tools/zaher_publish.py --key zaher.key --out <repo> COMMAND ...
 +        init                                       an empty list, the switch closed
-+        app my.papp --id zaher.my --name "My app" --version 1.0.0 [--icon icon.png]     add or replace an app
++        app my.papp --id zaher.my --name "My app" --version 1.0.0 --description "One line" [--icon icon.png]
++                                                   add or replace an app: it shows in the Store, ZAHER Apps
 +        file guide.pdf --path docs/guide.pdf       any other file: /sd/ZAHER/docs/guide.pdf
 +        launcher launcher_x.bin --board guition_p4_7_v3       the app image (not the _full one)
 +        icon folder.png                            the ZAHER folder's icon
@@ -24208,6 +24840,7 @@ index 0000000..a4d7482
 +    s.add_parser("init"); s.add_parser("list")
 +    q = s.add_parser("app"); q.add_argument("papp"); q.add_argument("--id", required=True); q.add_argument("--name", required=True)
 +    q.add_argument("--version", required=True); q.add_argument("--icon")
++    q.add_argument("--description", help="one line in English for the Store, at most 120 characters")
 +    q = s.add_parser("file"); q.add_argument("src"); q.add_argument("--path", required=True)
 +    q = s.add_parser("launcher"); q.add_argument("bin"); q.add_argument("--board", required=True)
 +    q = s.add_parser("icon"); q.add_argument("png")
@@ -24226,6 +24859,10 @@ index 0000000..a4d7482
 +        if rd(a.papp)[:4] != b"PAP2": sys.exit(f"{a.papp}: not a .papp")
 +        e = {"id": a.id, "name": a.name, "version": a.version, "dir": name, "file": name + ".papp", **r.put(rd(a.papp))}
 +        if a.icon: e["icon"] = r.put(rd(a.icon))
++        old = next((x for x in c["apps"] if x["id"] == a.id), {})
++        text = a.description or old.get("description", "")
++        if len(text) > 120 or not text.isascii(): sys.exit("description: plain English letters, at most 120")
++        if text: e["description"] = text
 +        if any(x["dir"] == name and x["id"] != a.id for x in c["apps"]): sys.exit(f"another app uses the folder {name}")
 +        c["apps"] = [x for x in c["apps"] if x["id"] != a.id] + [e]
 +    elif a.cmd == "file":

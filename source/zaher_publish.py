@@ -4,7 +4,8 @@
     python tools/zaher_publish.py newkey zaher.key --repo owner/name       a new key file (once; keep it private)
     python tools/zaher_publish.py --key zaher.key --out <repo> COMMAND ...
         init                                       an empty list, the switch closed
-        app my.papp --id zaher.my --name "My app" --version 1.0.0 [--icon icon.png]     add or replace an app
+        app my.papp --id zaher.my --name "My app" --version 1.0.0 --description "One line" [--icon icon.png]
+                                                   add or replace an app: it shows in the Store, ZAHER Apps
         file guide.pdf --path docs/guide.pdf       any other file: /sd/ZAHER/docs/guide.pdf
         launcher launcher_x.bin --board guition_p4_7_v3       the app image (not the _full one)
         icon folder.png                            the ZAHER folder's icon
@@ -99,6 +100,7 @@ def main():
     s.add_parser("init"); s.add_parser("list")
     q = s.add_parser("app"); q.add_argument("papp"); q.add_argument("--id", required=True); q.add_argument("--name", required=True)
     q.add_argument("--version", required=True); q.add_argument("--icon")
+    q.add_argument("--description", help="one line in English for the Store, at most 120 characters")
     q = s.add_parser("file"); q.add_argument("src"); q.add_argument("--path", required=True)
     q = s.add_parser("launcher"); q.add_argument("bin"); q.add_argument("--board", required=True)
     q = s.add_parser("icon"); q.add_argument("png")
@@ -117,6 +119,10 @@ def main():
         if rd(a.papp)[:4] != b"PAP2": sys.exit(f"{a.papp}: not a .papp")
         e = {"id": a.id, "name": a.name, "version": a.version, "dir": name, "file": name + ".papp", **r.put(rd(a.papp))}
         if a.icon: e["icon"] = r.put(rd(a.icon))
+        old = next((x for x in c["apps"] if x["id"] == a.id), {})
+        text = a.description or old.get("description", "")
+        if len(text) > 120 or not text.isascii(): sys.exit("description: plain English letters, at most 120")
+        if text: e["description"] = text
         if any(x["dir"] == name and x["id"] != a.id for x in c["apps"]): sys.exit(f"another app uses the folder {name}")
         c["apps"] = [x for x in c["apps"] if x["id"] != a.id] + [e]
     elif a.cmd == "file":
